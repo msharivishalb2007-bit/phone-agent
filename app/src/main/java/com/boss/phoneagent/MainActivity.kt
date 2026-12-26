@@ -324,8 +324,8 @@ class MainActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(t("பின்னணியில் இயங்கு", "Run in background"), color = TextMain)
-                            Text(t("எழுப்பும் பெயரைச் சொல்லி எங்கிருந்தும் பயன்படுத்துங்கள்",
-                                   "Say the wake name to use it from anywhere"),
+                            Text(t("அமைதியாகக் கேட்கும். \"Hey\" + எழுப்பும் பெயரை உங்கள் குரலில் சொன்னால் மட்டுமே மைக் இயங்கும்; மற்ற ஒலிகள் புறக்கணிக்கப்படும்.",
+                                   "Listens silently. The mic activates only when YOUR voice says \"Hey\" + the wake name; all other sounds are ignored."),
                                 color = TextDim, fontSize = 12.sp)
                         }
                         AgentSwitch(bg) { on ->
@@ -388,8 +388,8 @@ class MainActivity : ComponentActivity() {
                         AgentSwitch(lock) { lock = it; voiceLock = it }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text(t("உங்கள் குரலே சாவி. சொற்றொடர் தேவையில்லை. அமைதியான இடத்தில் 3 முறை பேசிப் பதிவு செய்யுங்கள்.",
-                           "Your voice is the key. No phrase needed. Enroll by speaking 3 times in a quiet place."),
+                    Text(t("உங்கள் குரலே சாவி. \"Hey\" + பெயர் சொன்ன பிறகு அதிர்வு வரும்; அப்போது மீண்டும் பேசுங்கள். குரல் பொருந்தினால் மட்டுமே \"என்ன செய்ய வேண்டும்?\" என்று கேட்டு கட்டளையைக் கேட்கும். அமைதியான இடத்தில் 3 முறை பேசிப் பதிவு செய்யுங்கள்.",
+                           "Your voice is the key. After \"Hey\" + name, a vibration cues a short voice sample. Only if your voice matches will it ask \"What do you want to do?\" and listen for a command. Enroll by speaking 3 times in a quiet place."),
                         color = TextDim, fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
                     AgentField(voiceName, { voiceName = it }, t("குரல் பெயர்", "Voice name"))
