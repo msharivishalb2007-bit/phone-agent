@@ -302,7 +302,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(16.dp))
                 Text(t("கட்டளை வரலாறு", "Command history"), style = MaterialTheme.typography.titleLarge)
             }
-            items(Prefs.history(this)) { h -> Text(h, style = MaterialTheme.typography.bodySmall) }
+            items(Prefs.history(this@MainActivity)) { h -> Text(h, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
