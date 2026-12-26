@@ -38,11 +38,11 @@ object CommandEngine {
     }
 
     /**
-     * Entry point. With a Gemini key, the AI brain analyzes the real
-     * screen and decides actions itself; instant controls (scroll /
-     * next / like / back / home / torch / battery / stop) stay local
-     * so they work immediately over reel audio. No key or brain error
-     * before acting -> local engine.
+     * Entry point. The on-device AI brain analyzes the real screen
+     * and decides actions itself (no cloud, no API key); instant
+     * controls (scroll / next / like / back / home / torch / battery
+     * / stop) stay local so they work immediately over reel audio.
+     * If the brain cannot plan, the local engine runs.
      */
     fun execute(c: Context, raw: String, speakIn: (String) -> Unit) {
         val cmd = raw.lowercase().trim()
@@ -53,7 +53,7 @@ object CommandEngine {
         if (cmd.isNotBlank() && cmd == lastCmdNorm && nowMs - lastCmdAt < 3000) {
             Prefs.log(c, "Duplicate command ignored: $raw"); speakIn(""); return
         }
-        if (!instant && c.pendingAction.isBlank() && AiBrain.hasKey(c) &&
+        if (!instant && c.pendingAction.isBlank() && AiBrain.available() &&
             AgentAccessibilityService.instance != null) {
             lastCmdNorm = cmd; lastCmdAt = nowMs
             AgentAccessibilityService.instance?.stopPlaying()
@@ -457,6 +457,9 @@ object CommandEngine {
             }, 1200)
         }
     }
+
+    fun whatsappSendPublic(c: Context, contact: String, msg: String,
+                           r: (String, String) -> Unit) = whatsappSend(c, contact, msg, r)
 
     private fun whatsappSend(c: Context, contact: String, msg: String,
                              r: (String, String) -> Unit) {

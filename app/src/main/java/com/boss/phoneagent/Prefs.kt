@@ -33,11 +33,6 @@ object Prefs {
     var Context.chosenVoice: String
         get() = sp(this).getString("chosenVoice", "") ?: ""
         set(v) { sp(this).edit().putString("chosenVoice", v).apply() }
-    // User's own free Gemini API key for the AI brain. Stored only in
-    // this app's private preferences; never logged or shared.
-    var Context.geminiKey: String
-        get() = sp(this).getString("geminiKey", "") ?: ""
-        set(v) { sp(this).edit().putString("geminiKey", v.trim()).apply() }
     var Context.pendingAction: String
         get() = sp(this).getString("pending", "") ?: ""
         set(v) { sp(this).edit().putString("pending", v).apply() }

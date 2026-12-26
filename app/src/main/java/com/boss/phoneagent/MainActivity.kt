@@ -40,7 +40,6 @@ import com.boss.phoneagent.Prefs.allApps
 import com.boss.phoneagent.Prefs.background
 import com.boss.phoneagent.Prefs.chosenVoice
 import com.boss.phoneagent.Prefs.enabledApps
-import com.boss.phoneagent.Prefs.geminiKey
 import com.boss.phoneagent.Prefs.tamil
 import com.boss.phoneagent.Prefs.voiceThreshold
 import com.boss.phoneagent.Prefs.wakeName
@@ -454,9 +453,6 @@ class MainActivity : ComponentActivity() {
         var showApps by remember { mutableStateOf(false) }
         var showVoices by remember { mutableStateOf(false) }
         var pickedVoice by remember { mutableStateOf(chosenVoice) }
-        var apiKey by remember { mutableStateOf(geminiKey) }
-        var keyStatus by remember { mutableStateOf("") }
-        var testingKey by remember { mutableStateOf(false) }
         val apps = remember { CommandEngine.installedApps(this) }
         val voiceList = remember(tamil, resumeTick) {
             if (::tts.isInitialized) AgentVoice.availableVoices(this, tts) else emptyList()
@@ -546,36 +542,11 @@ class MainActivity : ComponentActivity() {
             }
             item {
                 GlassCard(Modifier.fillMaxWidth()) {
-                    SectionHeader(t("AI மூளை (Gemini)", "AI Brain (Gemini)"),
-                        t("இலவச Gemini API சாவியை ஒட்டினால், உதவியாளர் திரையை உண்மையாகப் பார்த்து, என்ன செய்ய வேண்டும் என்று தானே முடிவு செய்து, படிப்படியாகச் செய்யும். முன்கூட்டிய கட்டளைகள் மட்டும் அல்ல.\n\nஇலவச சாவி பெற: aistudio.google.com திறந்து, Google கணக்கில் உள்நுழைந்து, \"Get API key\" அழுத்தி, சாவியை நகலெடுத்து இங்கே ஒட்டுங்கள்.\n\nசாவி இந்தத் தொலைபேசியில் மட்டும் சேமிக்கப்படும். சாவி பயன்படுத்தும்போது மட்டும் திரையில் உள்ள உரை (படம் அல்ல) Google-க்கு அனுப்பப்படும். சாவி இல்லையெனில் உள்ளூர் முறை வேலை செய்யும்.",
-                          "Paste a free Gemini API key and the agent truly looks at the screen, decides what to do itself, and acts step by step - not just pre-fitted commands.\n\nGet a free key: open aistudio.google.com, sign in with Google, tap \"Get API key\", copy the key and paste it here.\n\nThe key is stored only on this phone. Screen text (never screenshots) is sent to Google only while the key is used. Without a key, the local engine is used."))
-                    AgentField(apiKey, { apiKey = it; geminiKey = it },
-                        t("Gemini API சாவி", "Gemini API key"))
-                    Spacer(Modifier.height(10.dp))
-                    GradientButton(
-                        t("சாவியைச் சோதி", "Test key"),
-                        enabled = apiKey.isNotBlank() && !testingKey) {
-                        testingKey = true
-                        keyStatus = t("சோதிக்கிறேன்...", "Testing...")
-                        AiBrain.testKey(this@MainActivity, apiKey.trim()) { ok, _ ->
-                            testingKey = false
-                            keyStatus = if (ok)
-                                t("AI மூளை வேலை செய்கிறது ✓", "AI brain is working ✓")
-                            else t("சாவி வேலை செய்யவில்லை, சரிபார்க்கவும்",
-                                   "Key did not work, please check it")
-                            if (ok) speak(keyStatus)
-                        }
-                    }
-                    if (keyStatus.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(keyStatus, color = Cyan, fontSize = 13.sp)
-                    }
-                    if (apiKey.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = { apiKey = ""; geminiKey = ""; keyStatus = "" }) {
-                            Text(t("சாவியை நீக்கு", "Remove key"), color = Cyan)
-                        }
-                    }
+                    SectionHeader(t("AI மூளை (தொலைபேசியிலேயே)", "AI Brain (on-device)"),
+                        t("உதவியாளர் திரையை உண்மையாகப் பார்த்து, என்ன செய்ய வேண்டும் என்று தானே முடிவு செய்து படிப்படியாகச் செய்யும் - முன்கூட்டிய கட்டளைகள் மட்டும் அல்ல. எல்லாம் இந்தத் தொலைபேசியிலேயே நடக்கும்: cloud இல்லை, API சாவி இல்லை, திரைத் தகவல் வெளியே போகாது. தொலைபேசியின் திறனுக்கு ஏற்ப இலகுவாக வடிவமைக்கப்பட்டுள்ளது.",
+                          "The agent truly looks at the screen, decides what to do itself, and acts step by step - not just pre-fitted commands. Everything runs on this phone: no cloud, no API key, screen data never leaves the device. Built lightweight for phone hardware limits."))
+                    Text(t("நிலை: இயங்குகிறது ✓", "Status: active ✓"),
+                        color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             item {
