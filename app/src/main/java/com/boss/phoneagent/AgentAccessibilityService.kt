@@ -50,6 +50,13 @@ class AgentAccessibilityService : AccessibilityService() {
         val m = resources.displayMetrics
         swipe(m.widthPixels / 2f, m.heightPixels * 0.25f, m.widthPixels / 2f, m.heightPixels * 0.75f, 350)
     }
+    fun swipeLeft() { val m=resources.displayMetrics
+        swipe(m.widthPixels*0.8f, m.heightPixels/2f, m.widthPixels*0.2f, m.heightPixels/2f, 300) }
+    fun swipeRight() { val m=resources.displayMetrics
+        swipe(m.widthPixels*0.2f, m.heightPixels/2f, m.widthPixels*0.8f, m.heightPixels/2f, 300) }
+    fun hasEditableField(): Boolean =
+        rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null ||
+        allNodes().any { it.isEditable }
     fun doubleTapCenter() {
         val m = resources.displayMetrics
         tap(m.widthPixels / 2f, m.heightPixels / 2f)
