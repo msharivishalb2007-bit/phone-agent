@@ -13,6 +13,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.graphics.PixelFormat
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 
 /**
  * Reliable app launching from background (Android 10+ BAL restriction).
@@ -138,6 +142,38 @@ object AppLauncher {
             }
             verify(1600) { ok -> if (ok) succeed("fallback") else tryFallbacks(index + 1) }
         }
+        fun tryOverlayLaunch() {
+            // Some OEMs only honour the BAL exemption while an overlay
+            // window is actually visible. Flash a 1x1 transparent
+            // overlay, launch from under it, then remove it.
+            if (!canOverlay(appCtx)) { tryFullScreenIntent(); return }
+            Prefs.log(appCtx, "Launch $label via overlay window")
+            var view: View? = null
+            try {
+                val wm = appCtx.getSystemService(WindowManager::class.java)
+                view = View(appCtx)
+                val type = if (Build.VERSION.SDK_INT >= 26)
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+                val lp = WindowManager.LayoutParams(
+                    1, 1, type,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
+                wm.addView(view, lp)
+                handler.postDelayed({
+                    try { appCtx.startActivity(withFlags(main)) }
+                    catch (e: Exception) { Prefs.log(appCtx, "Overlay launch failed: ${e.message}") }
+                    handler.postDelayed({
+                        try { wm.removeView(view) } catch (_: Exception) {}
+                    }, 600)
+                }, 120)
+            } catch (e: Exception) {
+                Prefs.log(appCtx, "Overlay window failed: ${e.message}")
+                tryFullScreenIntent(); return
+            }
+            verify(2200) { ok -> if (ok) succeed("overlay") else tryFullScreenIntent() }
+        }
         fun tryFullScreenIntent() {
             Prefs.log(appCtx, "Launch $label via full-screen intent")
             val sent = postFullScreenIntent(appCtx, label, pkg, main)
@@ -169,7 +205,7 @@ object AppLauncher {
                 ok -> succeed("direct")
                 // Already on screen before we started counts as open.
                 pkg != null && beforePkg == pkg && hasA11y -> succeed("already-foreground")
-                else -> tryFullScreenIntent()
+                else -> tryOverlayLaunch()
             }
         }
     }

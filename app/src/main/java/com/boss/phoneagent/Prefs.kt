@@ -58,6 +58,7 @@ object Prefs {
         sp(c).edit().putString("voices", v.joinToString("\n")).apply()
     fun history(c: Context): List<String> =
         (sp(c).getString("history", "") ?: "").lines().filter { it.isNotBlank() }
+    fun clearHistory(c: Context) { sp(c).edit().remove("history").apply() }
     fun log(c: Context, entry: String) {
         val h = (listOf(entry) + history(c)).take(50)
         sp(c).edit().putString("history", h.joinToString("\n")).apply()

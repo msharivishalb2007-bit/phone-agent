@@ -66,6 +66,7 @@ class VoiceActivity : ComponentActivity() {
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     private fun speak(text: String) {
+        BeepSilencer.unmute()
         AgentVoice.apply(this, tts)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
     }
@@ -81,9 +82,11 @@ class VoiceActivity : ComponentActivity() {
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+            putExtra("android.speech.extra.SUPPRESS_BEEP", true)
         }
         rec?.setRecognitionListener(object : RecognitionListener {
             override fun onResults(r: Bundle?) {
+                BeepSilencer.mute(this@VoiceActivity, 700)
                 val spoken = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                 if (spoken.isNullOrBlank()) {
@@ -92,6 +95,7 @@ class VoiceActivity : ComponentActivity() {
                 Prefs.log(this@VoiceActivity, "Push-to-talk heard: $spoken")
                 // Launch results are async (verified on screen), so wait
                 // for the callback; timeout fallback closes the activity.
+                try { rec?.destroy() } catch (_: Exception) {}
                 window.decorView.postDelayed({ finishSoon() }, 9000)
                 CommandEngine.execute(this@VoiceActivity, spoken) { result ->
                     Prefs.log(this@VoiceActivity, "Push-to-talk result: $result")
@@ -101,6 +105,7 @@ class VoiceActivity : ComponentActivity() {
                 }
             }
             override fun onError(e: Int) {
+                BeepSilencer.mute(this@VoiceActivity, 700)
                 if (done) return
                 val msg = when (e) {
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
@@ -120,11 +125,15 @@ class VoiceActivity : ComponentActivity() {
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(r: Float) {}
             override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { BeepSilencer.mute(this@VoiceActivity, 800) }
             override fun onPartialResults(p: Bundle?) {}
             override fun onEvent(e: Int, p: Bundle?) {}
         })
-        try { rec?.startListening(intent) } catch (e: Exception) {
+        try {
+            BeepSilencer.mute(this, 1100)
+            rec?.startListening(intent)
+        } catch (e: Exception) {
+            BeepSilencer.unmute()
             Prefs.log(this, "VoiceActivity start failed: ${e.message}")
             finishSoon()
         }

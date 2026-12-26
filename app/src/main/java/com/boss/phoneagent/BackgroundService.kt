@@ -10,25 +10,18 @@ import android.content.Context
 import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.VibrationEffect
-import android.os.Vibrator
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import com.boss.phoneagent.Prefs.background
 import com.boss.phoneagent.Prefs.tamil
-import com.boss.phoneagent.Prefs.voiceLock
-import com.boss.phoneagent.Prefs.voiceThreshold
 import com.boss.phoneagent.Prefs.wakeName
 
 class BackgroundService : Service() {
@@ -40,8 +33,10 @@ class BackgroundService : Service() {
     // Continuous session: after ONE wake+voice match, keep listening for
     // commands until screen off or "stop"/"sleep". No repeated hey.
     private var sessionActive = false
-    @Volatile private var capturing = false
-    private val captureBuf = mutableListOf<Short>()
+    // True while a command is executing / its reply is being spoken.
+    // The recognizer must never restart over execution or TTS: that
+    // starved commands and produced the mic on/off loop.
+    @Volatile private var executing = false
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
             if (i?.action == Intent.ACTION_SCREEN_OFF) endSession()
@@ -52,12 +47,7 @@ class BackgroundService : Service() {
     private var running = false
     private var listening = false
     private var errorStreak = 0
-    private var savedVolumes = mutableMapOf<Int, Int>()
-    private var muted = false
-    // Separate handler: scheduleRestart() clears the main handler, and the
-    // volume-restore must never be cancelled by it.
-    private val muteHandler = Handler(Looper.getMainLooper())
-    private val restoreVolumes = Runnable { unmuteBeeps() }
+    private val listenRunnable = Runnable { listen() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -113,8 +103,7 @@ class BackgroundService : Service() {
         running = false
         try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
-        muteHandler.removeCallbacks(restoreVolumes)
-        unmuteBeeps()
+        BeepSilencer.unmute()
         try { recognizer?.cancel() } catch (_: Exception) {}
         recognizer?.destroy()
         recognizer = null
@@ -123,60 +112,9 @@ class BackgroundService : Service() {
     }
 
     private fun speak(text: String) {
+        BeepSilencer.unmute() // agent's own voice must never be muted
         AgentVoice.apply(this, tts)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
-    }
-
-    private fun vibrate() {
-        try {
-            val v = getSystemService(Vibrator::class.java)
-            if (Build.VERSION.SDK_INT >= 26) {
-                v.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION") v.vibrate(120)
-            }
-        } catch (_: Exception) {}
-    }
-
-    /**
-     * Beep suppression ONLY around recognizer start (~350ms).
-     * Volumes are saved, set to 0, then restored exactly - on a timer,
-     * onReadyForSpeech/onBeginningOfSpeech, on results/error/end, and
-     * on destroy. Notification/system sounds must never stay muted
-     * while background listening is on.
-     */
-    private fun muteBeepsBriefly() {
-        if (muted) { scheduleVolumeRestore(); return }
-        try {
-            val am = getSystemService(AudioManager::class.java)
-            for (stream in intArrayOf(AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_SYSTEM)) {
-                savedVolumes[stream] = am.getStreamVolume(stream)
-                am.setStreamVolume(stream, 0, 0)
-            }
-            muted = true
-        } catch (e: Exception) {
-            unmuteBeeps()
-            return
-        }
-        scheduleVolumeRestore()
-    }
-
-    private fun scheduleVolumeRestore() {
-        muteHandler.removeCallbacks(restoreVolumes)
-        muteHandler.postDelayed(restoreVolumes, 350)
-    }
-
-    private fun unmuteBeeps() {
-        muteHandler.removeCallbacks(restoreVolumes)
-        if (!muted) return
-        try {
-            val am = getSystemService(AudioManager::class.java)
-            for ((stream, vol) in savedVolumes) am.setStreamVolume(stream, vol, 0)
-        } catch (_: Exception) {
-        } finally {
-            savedVolumes.clear()
-            muted = false
-        }
     }
 
     private fun norm(x: String) =
@@ -201,62 +139,10 @@ class BackgroundService : Service() {
     private fun endSession() {
         sessionActive = false
         awaitingCommand = false
-        capturing = false
     }
 
     private fun isStopWord(cmd: String): Boolean =
         cmd in setOf("stop", "sleep", "bye", "niruthu", "நிறுத்து", "தூங்கு", "போதும்")
-
-    /**
-     * Lightweight per-command voice check: while the recognizer listens
-     * for a session command, also capture raw audio (best effort; some
-     * phones block concurrent capture, then the already-verified session
-     * is trusted). Non-owner voice is silently ignored.
-     */
-    private fun startCapture() {
-        if (capturing) return
-        capturing = true
-        synchronized(captureBuf) { captureBuf.clear() }
-        Thread {
-            var rec: AudioRecord? = null
-            try {
-                val minBuf = AudioRecord.getMinBufferSize(16000,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                if (minBuf > 0) {
-                    rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        16000, AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 16000))
-                    if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                        rec.startRecording()
-                        val chunk = ShortArray(1600)
-                        while (capturing) {
-                            val n = rec.read(chunk, 0, chunk.size)
-                            if (n > 0) synchronized(captureBuf) {
-                                for (i in 0 until n) captureBuf.add(chunk[i])
-                                // Keep last ~4 seconds only.
-                                while (captureBuf.size > 64000) captureBuf.removeAt(0)
-                            } else break
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                try { rec?.stop() } catch (_: Exception) {}
-                try { rec?.release() } catch (_: Exception) {}
-            }
-        }.start()
-    }
-
-    private fun capturedVoiceMatches(): Boolean {
-        val prints = Prefs.voicePrints(this)
-        if (prints.isEmpty()) return true
-        val pcm = synchronized(captureBuf) { captureBuf.toShortArray() }
-        if (pcm.size < 8000) return true // capture unavailable: trust session
-        val emb = VoicePrint.embedding(pcm) ?: return true
-        val best = prints.maxOf { VoicePrint.cosine(emb, it.second) }
-        val threshold = voiceThreshold - 0.08f
-        return best >= threshold
-    }
 
     /**
      * Silent wake listening. Gate order, strictly:
@@ -280,7 +166,9 @@ class BackgroundService : Service() {
                 speak(if (tamil) "சரி" else "Okay")
                 return true
             }
-            if (!capturedVoiceMatches()) return true // not owner: silent
+            // No per-command voiceprint gate: identity was verified at
+            // wake. Concurrent capture during recognition captured
+            // silence and silently rejected real commands.
             execute(spoken)
             return true
         }
@@ -302,16 +190,15 @@ class BackgroundService : Service() {
     }
 
     /**
-     * Gate 2: voiceprint match. A short vibration (only after the exact
-     * wake phrase) cues the owner to speak the short sample. If the voice
-     * does not match, silently return to wake listening: no prompt, no
-     * command mic, no log entry.
+     * Gate 2: voiceprint match, completely silent (no beep, no
+     * vibration, no prompt). The owner keeps speaking their command
+     * right after "hey <name>"; that speech is the sample. If the
+     * voice does not match, silently return to wake listening.
      */
     private fun verifyVoice(commandAfterWake: String) {
         verifying = true
-        vibrate()
         stopRecognizer()
-        VoicePrint.verify(this, 1.6, force = true) { name, score ->
+        VoicePrint.verify(this, 1.8, force = true, thresholdOffset = -0.07f) { name, score ->
             verifying = false
             if (name != null) {
                 Prefs.log(this, "Wake + voice matched: $name ${"%.2f".format(score)}")
@@ -338,31 +225,53 @@ class BackgroundService : Service() {
 
     private fun stopRecognizer() {
         listening = false
+        BeepSilencer.mute(this, 700) // swallow the stop beep
         try { recognizer?.cancel() } catch (_: Exception) {}
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = null
-        unmuteBeeps()
     }
 
     private fun execute(cmd: String) {
         Prefs.log(this, "Command: $cmd")
-        vibrate()
+        executing = true
+        // Release mic/audio focus BEFORE launching apps or speaking, so
+        // the recognizer never competes with the command it just heard.
+        stopRecognizer()
         CommandEngine.execute(this, cmd) { result ->
             Prefs.log(this, "Result: $result")
             speak(result)
+            executing = false
+            // Resume listening only after the reply; listen() also
+            // waits while TTS is speaking.
+            if (sessionActive) scheduleRestart(1600)
         }
+        // Safety: never let a missing callback wedge the session.
+        handler.postDelayed({
+            if (executing) { executing = false; if (sessionActive) scheduleRestart(500) }
+        }, 20000)
     }
+
+    private fun mediaPlaying(): Boolean = try {
+        getSystemService(AudioManager::class.java).isMusicActive
+    } catch (_: Exception) { false }
 
     private fun listen() {
         if (!running || listening || verifying) return
         if (!background) { stopSelf(); return }
+        // Never restart the recognizer over a running command or the
+        // agent's own reply.
+        if (executing || tts?.isSpeaking == true) { scheduleRestart(800); return }
+        // Reels/media protection: while media audio is playing, do NOT
+        // start recognizer cycles at all. They duck/interrupt playback
+        // and reel speech triggers the mic. Wake is paused during
+        // playback (documented in Settings); the notification
+        // push-to-talk action still works. Poll silently, no mic.
+        if (mediaPlaying()) { scheduleRestart(3000); return }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            unmuteBeeps()
             scheduleRestart(6000)
             return
         }
-        if (awaitingCommand && sessionActive) startCapture() else capturing = false
-        muteBeepsBriefly()
+        BeepSilencer.mute(this, 1100)
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = SpeechRecognizer.createSpeechRecognizer(this)
         val commandMode = awaitingCommand
@@ -389,7 +298,7 @@ class BackgroundService : Service() {
         }
         recognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
-                unmuteBeeps()
+                BeepSilencer.mute(this@BackgroundService, 700) // stop beep
                 listening = false
                 errorStreak = 0
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -399,14 +308,14 @@ class BackgroundService : Service() {
                 for ((i, m) in matches.withIndex()) {
                     if (handleFinal(m, scores?.getOrNull(i))) { handled = true; break }
                 }
-                // Pause between cycles so the mic icon is not constantly on.
-                // Shorter pause only when a command is expected next.
-                capturing = false
-                if (!verifying) scheduleRestart(if (awaitingCommand) 900 else 2500)
+                // If a command is executing, execute() schedules the
+                // resume itself after the reply. Otherwise pause
+                // between silent wake cycles (low duty cycle).
+                if (!verifying && !executing)
+                    scheduleRestart(if (awaitingCommand) 1200 else 2500)
             }
             override fun onError(error: Int) {
-                capturing = false
-                unmuteBeeps()
+                BeepSilencer.mute(this@BackgroundService, 700) // error beep
                 listening = false
                 errorStreak++
                 // Retry once while awaiting a command (recognizer busy / no match).
@@ -425,7 +334,8 @@ class BackgroundService : Service() {
                 val delay = when (error) {
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 4000L
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 3000L
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                        if (awaitingCommand) 1500L else 4000L
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> 10000L
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
@@ -435,11 +345,13 @@ class BackgroundService : Service() {
                 val backoff = minOf(delay + errorStreak * 500L, 12000L)
                 scheduleRestart(backoff)
             }
-            override fun onReadyForSpeech(p: Bundle?) { unmuteBeeps() }
-            override fun onBeginningOfSpeech() { unmuteBeeps() }
+            override fun onReadyForSpeech(p: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(r: Float) {}
             override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() { unmuteBeeps() }
+            override fun onEndOfSpeech() {
+                BeepSilencer.mute(this@BackgroundService, 800) // stop beep
+            }
             override fun onPartialResults(p: Bundle?) {
                 // Deliberately ignored: never trigger on partials.
             }
@@ -448,9 +360,8 @@ class BackgroundService : Service() {
         try {
             listening = true
             recognizer?.startListening(intent)
-            scheduleVolumeRestore()
         } catch (e: Exception) {
-            unmuteBeeps()
+            BeepSilencer.unmute()
             listening = false
             scheduleRestart(3500)
         }
@@ -458,7 +369,9 @@ class BackgroundService : Service() {
 
     private fun scheduleRestart(delayMs: Long) {
         if (!running) return
-        handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({ listen() }, delayMs)
+        // Only replace the pending listen cycle; never clear other
+        // callbacks (execute safety timeout, TTS waits).
+        handler.removeCallbacks(listenRunnable)
+        handler.postDelayed(listenRunnable, delayMs)
     }
 }

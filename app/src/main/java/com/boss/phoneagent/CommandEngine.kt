@@ -194,7 +194,7 @@ object CommandEngine {
                 if (text.isNotBlank() && hand?.pasteIntoFocused(text) == true)
                     r("எழுதினேன்", "Typed") else needAccess(::r)
             }
-            listOf("open", "launch", "திற").any { it in cmd } -> openNamedApp(c, cmd, ::r)
+            listOf("open", "launch", "திற", "ஓபன்", "ஓபன").any { it in cmd } -> openNamedApp(c, cmd, ::r)
             else -> generalFallback(c, raw, cmd, ::r)
         }
     }
@@ -212,7 +212,10 @@ object CommandEngine {
         "camera" to "com.android.camera", "கேமரா" to "com.android.camera",
         "settings" to "com.android.settings", "அமைப்புகள்" to "com.android.settings",
         "play store" to "com.android.vending", "telegram" to "org.telegram.messenger",
-        "facebook" to "com.facebook.katana", "spotify" to "com.spotify.music"
+        "facebook" to "com.facebook.katana", "spotify" to "com.spotify.music",
+        "வாட்சப்" to "com.whatsapp", "இன்ஸ்டா" to "com.instagram.android",
+        "குரோம்" to "com.android.chrome", "பிளே ஸ்டோர்" to "com.android.vending",
+        "டெலிகிராம்" to "org.telegram.messenger", "கேமரா ஆப்" to "com.android.camera"
     )
 
     private fun norm(x: String) = x.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
@@ -234,7 +237,8 @@ object CommandEngine {
     /** Returns true if an app was opened or a definite answer was spoken. */
     private fun openNamedApp(c: Context, cmd: String, r: (String, String) -> Unit): Boolean {
         val q = cmd.replace("open", "").replace("launch", "").replace("start", "")
-            .replace("திற", "").replace("please", "").trim()
+            .replace("திறங்க", "").replace("திற", "").replace("ஓபன்", "")
+            .replace("please", "").replace("பண்ணு", "").trim()
         if (q.isBlank()) return false
         val all = installedApps(c)
         val aliasPkg = aliases.entries.firstOrNull { norm(q).contains(norm(it.key)) }?.value
@@ -265,6 +269,9 @@ object CommandEngine {
         val hand = AgentAccessibilityService.instance
         // 1) open app fuzzy (covers "youtube", "beach buggy open pannu" style)
         val all = installedApps(c)
+        if (aliases.keys.any { norm(cmd).contains(norm(it)) }) {
+            openNamedApp(c, cmd, r); return
+        }
         val best = all.maxByOrNull { scoreApp(it.first, cmd) }
         if (best != null && scoreApp(best.first, cmd) >= 40) {
             openNamedApp(c, cmd, r); return
