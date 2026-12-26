@@ -182,8 +182,9 @@ object CommandEngine {
     private fun openNamedApp(c: Context, cmd: String, r: (String, String) -> Unit) {
         val q = cmd.replace("open", "").replace("திற", "").replace("launch", "").trim()
         if (q.isBlank()) { r("இந்தக் கட்டளையை இன்னும் கற்றுக்கொள்ளவில்லை", "I have not learned this command yet"); return }
-        val app = installedApps(c).firstOrNull { it.first.lowercase().contains(q) }
-            ?: installedApps(c).firstOrNull { q.split(" ").any { w -> w.length > 2 && it.first.lowercase().contains(w) } }
+        val all = installedApps(c)
+        val app = all.firstOrNull { a -> a.first.lowercase().contains(q) }
+            ?: all.firstOrNull { a -> q.split(" ").any { w -> w.length > 2 && a.first.lowercase().contains(w) } }
         if (app == null) { r("அந்தச் செயலி கிடைக்கவில்லை", "That app was not found"); return }
         if (!Prefs.canAccess(c, app.second)) {
             r("இந்தச் செயலிக்கு அனுமதி இல்லை", "This app is not allowed in settings"); return
@@ -209,8 +210,8 @@ object CommandEngine {
             }
             "call" -> {
                 val number = parts.getOrElse(1) { "" }
-                val i = Intent(Intent.ACTION_DIAL,
-                    if (number.isBlank()) null else Uri.parse("tel:$number"))
+                val i = (if (number.isBlank()) Intent(Intent.ACTION_DIAL)
+                         else Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 c.startActivity(i); r("அழைப்பைத் திறந்தேன்", "Opened the dialer")
             }
