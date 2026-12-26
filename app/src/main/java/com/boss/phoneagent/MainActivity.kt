@@ -35,6 +35,7 @@ import androidx.core.content.ContextCompat
 import com.boss.phoneagent.Prefs.activeSession
 import com.boss.phoneagent.Prefs.allApps
 import com.boss.phoneagent.Prefs.background
+import com.boss.phoneagent.Prefs.chosenVoice
 import com.boss.phoneagent.Prefs.enabledApps
 import com.boss.phoneagent.Prefs.tamil
 import com.boss.phoneagent.Prefs.voiceLock
@@ -71,20 +72,7 @@ class MainActivity : ComponentActivity() {
         if (perms.isNotEmpty()) ActivityCompat.requestPermissions(this, perms.toTypedArray(), 1)
     }
 
-    private fun applyVoice() {
-        if (!::tts.isInitialized) return
-        val locale = if (tamil) Locale("ta", "IN") else Locale("en", "IN")
-        tts.language = locale
-        val best = tts.voices?.filter { it.locale.language == locale.language }
-            ?.maxByOrNull { v ->
-                var score = v.quality
-                if (v.name.contains("female", true)) score += 50
-                if (v.name.contains("network", true) || v.name.contains("neural", true)) score += 30
-                score
-            }
-        if (best != null) tts.voice = best
-        tts.setSpeechRate(0.95f); tts.setPitch(1.05f)
-    }
+    private fun applyVoice() = AgentVoice.apply(this, if (::tts.isInitialized) tts else null)
     private fun speak(text: String) {
         if (::tts.isInitialized) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
     }
@@ -325,6 +313,39 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = {
                                 voices = voices - v; Prefs.saveVoices(this@MainActivity, voices)
                             }) { Text(t("நீக்கு", "Remove"), color = Cyan) }
+                        }
+                    }
+                }
+            }
+            item {
+                var pickedVoice by remember { mutableStateOf(chosenVoice) }
+                val voiceList = remember(tamil) {
+                    if (::tts.isInitialized) AgentVoice.availableVoices(this@MainActivity, tts)
+                    else emptyList()
+                }
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(t("பேசும் குரல்", "Speaking voice"))
+                    Text(t("இயற்கையான குரலைத் தேர்ந்தெடுங்கள்",
+                           "Choose a natural voice"),
+                        color = TextDim, fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    if (voiceList.isEmpty()) {
+                        Text(t("குரல்கள் ஏற்றப்படுகின்றன", "Loading voices"),
+                            color = TextDim, fontSize = 12.sp)
+                    }
+                    voiceList.take(8).forEach { v ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(AgentVoice.friendlyName(v), color = TextMain,
+                                modifier = Modifier.weight(1f), fontSize = 13.sp)
+                            TextButton(onClick = {
+                                pickedVoice = v.name; chosenVoice = v.name; applyVoice()
+                                speak(t("வணக்கம், நான் உங்கள் உதவியாளர்",
+                                        "Hello, I am your assistant"))
+                            }) {
+                                Text(if (pickedVoice == v.name)
+                                        t("தேர்ந்தெடுக்கப்பட்டது", "Selected")
+                                     else t("தேர்ந்தெடு", "Choose"), color = Cyan)
+                            }
                         }
                     }
                 }
