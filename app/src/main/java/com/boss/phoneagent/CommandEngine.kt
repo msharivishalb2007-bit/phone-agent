@@ -31,10 +31,11 @@ object CommandEngine {
             .sortedBy { it.first.lowercase() }
     }
 
-    fun execute(c: Context, raw: String, speak: (String) -> Unit) {
+    fun execute(c: Context, raw: String, speakIn: (String) -> Unit) {
+        val speak: (String) -> Unit = { Prefs.log(c, "Result: $it"); speakIn(it) }
         val cmd = raw.lowercase().trim()
         fun r(ta: String, en: String) = speak(if (c.tamil) ta else en)
-        Prefs.log(c, raw)
+        Prefs.log(c, "Command: $raw")
         val hand = AgentAccessibilityService.instance
 
         // pending confirmation (send / call / emergency)
@@ -159,14 +160,23 @@ object CommandEngine {
                 else r("அது திரையில் இல்லை", "That is not on screen")
             }
             listOf("next", "scroll", "adutha", "அடுத்த").any { it in cmd } -> {
-                if (hand == null) needAccess(::r) else hand.scrollDown()
+                if (hand == null) needAccess(::r)
+                else { hand.scrollDown(); r("அடுத்தது", "Next") }
             }
-            listOf("previous", "முந்தைய").any { it in cmd } -> hand?.scrollUp()
+            listOf("previous", "முந்தைய").any { it in cmd } -> {
+                if (hand == null) needAccess(::r)
+                else { hand.scrollUp(); r("முந்தையது", "Previous") }
+            }
             listOf("like", "லைக்").any { it in cmd } -> {
-                if (hand == null) needAccess(::r) else hand.doubleTapCenter()
+                if (hand == null) needAccess(::r)
+                else { hand.doubleTapCenter(); r("லைக் செய்தேன்", "Liked") }
             }
-            listOf("back", "பின்னாடி").any { it in cmd } -> hand?.goBack()
-            listOf("home", "வீடு").any { it in cmd } -> hand?.goHome()
+            listOf("back", "பின்னாடி").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else { hand.goBack(); r("பின்னாடி", "Back") }
+            }
+            listOf("home", "வீடு").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else { hand.goHome(); r("வீடு", "Home") }
+            }
             listOf("torch", "டார்ச்", "light", "விளக்கு").any { it in cmd } -> {
                 val cm = c.getSystemService(CameraManager::class.java)
                 val id = cm.cameraIdList.firstOrNull()
@@ -187,6 +197,7 @@ object CommandEngine {
                 if (text.isNotBlank() && hand?.pasteIntoFocused(text) == true)
                     r("எழுதினேன்", "Typed") else needAccess(::r)
             }
+            listOf("open", "launch", "திற").any { it in cmd } -> openNamedApp(c, cmd, ::r)
             else -> generalFallback(c, raw, cmd, ::r)
         }
     }
