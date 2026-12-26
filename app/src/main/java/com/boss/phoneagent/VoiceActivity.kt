@@ -1,0 +1,128 @@
+package com.boss.phoneagent
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.boss.phoneagent.Prefs.tamil
+
+/**
+ * Push-to-talk: opened from the background notification "Speak command"
+ * action. Listens for ONE command, executes it, speaks the result, closes.
+ * Reliable fallback when background wake listening fails.
+ */
+class VoiceActivity : ComponentActivity() {
+    private var tts: TextToSpeech? = null
+    private var rec: SpeechRecognizer? = null
+    private var done = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        tts = TextToSpeech(this) { s ->
+            if (s == TextToSpeech.SUCCESS) AgentVoice.apply(this, tts)
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(
+                this, arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+            toast(if (tamil) "மைக் அனுமதி கொடுங்கள்" else "Please allow microphone permission")
+            finishSoon()
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast(if (tamil) "குரல் அறிதல் இல்லை" else "Speech recognition is not available")
+            Prefs.log(this, "VoiceActivity recognizer unavailable")
+            finishSoon()
+            return
+        }
+        toast(if (tamil) "கட்டளை சொல்லுங்கள்" else "Speak your command")
+        listenOnce()
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun speak(text: String) {
+        AgentVoice.apply(this, tts)
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
+    }
+
+    private fun listenOnce() {
+        rec = SpeechRecognizer.createSpeechRecognizer(this)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (tamil) "ta-IN" else "en-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (tamil) "ta-IN" else "en-IN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+        }
+        rec?.setRecognitionListener(object : RecognitionListener {
+            override fun onResults(r: Bundle?) {
+                val spoken = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                if (spoken.isNullOrBlank()) {
+                    onError(SpeechRecognizer.ERROR_NO_MATCH); return
+                }
+                Prefs.log(this@VoiceActivity, "Push-to-talk heard: $spoken")
+                CommandEngine.execute(this@VoiceActivity, spoken) { result ->
+                    Prefs.log(this@VoiceActivity, "Push-to-talk result: $result")
+                    toast(result)
+                    speak(result)
+                }
+                finishSoon()
+            }
+            override fun onError(e: Int) {
+                if (done) return
+                val msg = when (e) {
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        if (tamil) "மைக் அனுமதி இல்லை" else "Microphone permission missing"
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    SpeechRecognizer.ERROR_SERVER ->
+                        if (tamil) "இணையம் இல்லை" else "No internet for voice recognition"
+                    else -> if (tamil) "புரியவில்லை, மீண்டும் முயற்சிக்கவும்"
+                            else "I did not understand, please try again"
+                }
+                Prefs.log(this@VoiceActivity, "Push-to-talk error $e")
+                toast(msg); speak(msg)
+                finishSoon()
+            }
+            override fun onReadyForSpeech(p: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(r: Float) {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(p: Bundle?) {}
+            override fun onEvent(e: Int, p: Bundle?) {}
+        })
+        try { rec?.startListening(intent) } catch (e: Exception) {
+            Prefs.log(this, "VoiceActivity start failed: ${e.message}")
+            finishSoon()
+        }
+    }
+
+    private fun finishSoon() {
+        if (done) return
+        done = true
+        try { rec?.destroy() } catch (_: Exception) {}
+        window.decorView.postDelayed({
+            tts?.shutdown()
+            finish()
+        }, 1800)
+    }
+
+    override fun onDestroy() {
+        try { rec?.destroy() } catch (_: Exception) {}
+        super.onDestroy()
+    }
+}
