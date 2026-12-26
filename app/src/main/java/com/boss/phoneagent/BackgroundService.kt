@@ -64,11 +64,7 @@ class BackgroundService : Service() {
             try { startForeground(1, notif) } catch (_: Exception) {}
         }
         tts = TextToSpeech(this) { s ->
-            if (s == TextToSpeech.SUCCESS) {
-                tts?.language = if (tamil) Locale("ta", "IN") else Locale("en", "IN")
-                tts?.setSpeechRate(0.95f)
-                tts?.setPitch(1.05f)
-            }
+            if (s == TextToSpeech.SUCCESS) AgentVoice.apply(this, tts)
         }
         running = true
         Prefs.log(this, "BG started, wake=$wakeName")
@@ -91,7 +87,7 @@ class BackgroundService : Service() {
 
     private fun speak(text: String) {
         // TTS uses STREAM_MUSIC, which we never mute, so replies stay audible.
-        tts?.language = if (tamil) Locale("ta", "IN") else Locale("en", "IN")
+        AgentVoice.apply(this, tts)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
     }
 
