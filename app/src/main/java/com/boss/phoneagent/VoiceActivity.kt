@@ -13,7 +13,6 @@ import androidx.activity.ComponentActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.boss.phoneagent.Prefs.tamil
-import com.boss.phoneagent.Prefs.voiceLock
 
 /**
  * Push-to-talk: opened from the background notification "Speak command"
@@ -49,8 +48,7 @@ class VoiceActivity : ComponentActivity() {
               else "Verifying your voice, please speak")
         VoicePrint.verify(this, 2.0) { name, score ->
             if (name == null) {
-                val msg = if (Prefs.voicePrints(this).isEmpty() &&
-                        Prefs.run { voiceLock })
+                val msg = if (Prefs.voicePrints(this).isEmpty())
                     if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first"
                 else if (tamil) "குரல் பொருந்தவில்லை" else "Voice did not match"
                 Prefs.log(this, "Push-to-talk voice rejected score=${"%.2f".format(score)}")

@@ -24,9 +24,6 @@ object Prefs {
     var Context.wakeName: String
         get() = sp(this).getString("wakeName", "hey agent") ?: "hey agent"
         set(v) { sp(this).edit().putString("wakeName", v).apply() }
-    var Context.voiceLock: Boolean
-        get() = sp(this).getBoolean("voiceLock", false)
-        set(v) { sp(this).edit().putBoolean("voiceLock", v).apply() }
     var Context.activeSession: String
         get() = sp(this).getString("activeSession", "") ?: ""
         set(v) { sp(this).edit().putString("activeSession", v).apply() }
@@ -52,10 +49,6 @@ object Prefs {
         }
         sp(c).edit().putString("sessions", raw).apply()
     }
-    fun voices(c: Context): List<String> =
-        (sp(c).getString("voices", "") ?: "").lines().filter { it.isNotBlank() }
-    fun saveVoices(c: Context, v: List<String>) =
-        sp(c).edit().putString("voices", v.joinToString("\n")).apply()
     fun history(c: Context): List<String> =
         (sp(c).getString("history", "") ?: "").lines().filter { it.isNotBlank() }
     fun clearHistory(c: Context) { sp(c).edit().remove("history").apply() }

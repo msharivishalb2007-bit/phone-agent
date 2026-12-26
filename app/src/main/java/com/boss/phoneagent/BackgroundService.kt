@@ -238,7 +238,7 @@ class BackgroundService : Service() {
     private fun verifyVoice(commandAfterWake: String) {
         verifying = true
         stopRecognizer()
-        VoicePrint.verify(this, 1.8, force = true, thresholdOffset = -0.07f) { name, score ->
+        VoicePrint.verify(this, 1.8, thresholdOffset = -0.07f) { name, score ->
             verifying = false
             if (name != null) {
                 Prefs.log(this, "Wake + voice matched: $name ${"%.2f".format(score)}")

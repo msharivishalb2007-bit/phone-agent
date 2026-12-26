@@ -198,10 +198,6 @@ class AgentAccessibilityService : AccessibilityService() {
      * re-analysing each screen; report via [onDone]. Never touches a
      * search bar - the caller may use search only after this fails.
      */
-    fun tapByName(query: String, maxScrolls: Int = 4,
-                  onDone: (Boolean, String) -> Unit) =
-        tapByCandidates(listOf(query), maxScrolls, onDone)
-
     fun tapByCandidates(candidates: List<String>, maxScrolls: Int = 4,
                         onDone: (Boolean, String) -> Unit) {
         fun attempt(scroll: Int) {
