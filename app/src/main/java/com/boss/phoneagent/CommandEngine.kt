@@ -37,7 +37,36 @@ object CommandEngine {
             .sortedBy { it.first.lowercase() }
     }
 
+    /**
+     * Entry point. With a Gemini key, the AI brain analyzes the real
+     * screen and decides actions itself; instant controls (scroll /
+     * next / like / back / home / torch / battery / stop) stay local
+     * so they work immediately over reel audio. No key or brain error
+     * before acting -> local engine.
+     */
     fun execute(c: Context, raw: String, speakIn: (String) -> Unit) {
+        val cmd = raw.lowercase().trim()
+        val instant = listOf("scroll", "next", "like", "back", "home", "torch",
+            "battery", "stop", "previous", "அடுத்த", "பின்னாடி", "டார்ச்", "நிறுத்து")
+            .any { cmd == it || cmd.startsWith("$it ") }
+        val nowMs = System.currentTimeMillis()
+        if (cmd.isNotBlank() && cmd == lastCmdNorm && nowMs - lastCmdAt < 3000) {
+            Prefs.log(c, "Duplicate command ignored: $raw"); speakIn(""); return
+        }
+        if (!instant && c.pendingAction.isBlank() && AiBrain.hasKey(c) &&
+            AgentAccessibilityService.instance != null) {
+            lastCmdNorm = cmd; lastCmdAt = nowMs
+            AgentAccessibilityService.instance?.stopPlaying()
+            Prefs.log(c, "AI brain handling: $raw")
+            AiBrain.execute(c, raw, { result ->
+                Prefs.log(c, "Result: $result"); speakIn(result)
+            }) { executeLocal(c, raw, speakIn) }
+            return
+        }
+        executeLocal(c, raw, speakIn)
+    }
+
+    private fun executeLocal(c: Context, raw: String, speakIn: (String) -> Unit) {
         val speak: (String) -> Unit = { Prefs.log(c, "Result: $it"); speakIn(it) }
         val cmd = raw.lowercase().trim()
         fun r(ta: String, en: String) = speak(if (c.tamil) ta else en)

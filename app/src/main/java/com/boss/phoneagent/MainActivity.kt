@@ -40,6 +40,7 @@ import com.boss.phoneagent.Prefs.allApps
 import com.boss.phoneagent.Prefs.background
 import com.boss.phoneagent.Prefs.chosenVoice
 import com.boss.phoneagent.Prefs.enabledApps
+import com.boss.phoneagent.Prefs.geminiKey
 import com.boss.phoneagent.Prefs.tamil
 import com.boss.phoneagent.Prefs.voiceThreshold
 import com.boss.phoneagent.Prefs.wakeName
@@ -453,6 +454,9 @@ class MainActivity : ComponentActivity() {
         var showApps by remember { mutableStateOf(false) }
         var showVoices by remember { mutableStateOf(false) }
         var pickedVoice by remember { mutableStateOf(chosenVoice) }
+        var apiKey by remember { mutableStateOf(geminiKey) }
+        var keyStatus by remember { mutableStateOf("") }
+        var testingKey by remember { mutableStateOf(false) }
         val apps = remember { CommandEngine.installedApps(this) }
         val voiceList = remember(tamil, resumeTick) {
             if (::tts.isInitialized) AgentVoice.availableVoices(this, tts) else emptyList()
@@ -465,8 +469,8 @@ class MainActivity : ComponentActivity() {
             item {
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionHeader(t("குரல் மற்றும் எழுப்புதல்", "Voice and wake"),
-                        t("முழு அமைதி: மைக் ஒலி இல்லை, அதிர்வு இல்லை. உங்கள் குரலில் \"Hey\" + பெயர் சொல்லி, தொடர்ந்து கட்டளையைப் பேசுங்கள். குரல் பொருந்தினால் மட்டுமே பதில் சொல்லும்; பின் திரை அணையும் வரை \"Hey\" இல்லாமல் கட்டளைகள் தொடரலாம். மற்ற குரல்கள்/ஒலிகள் முழுவதும் புறக்கணிக்கப்படும். வீடியோ/பாடல் ஒலிக்கும்போது, ஒலியைக் குறுக்கிடாமல் இருக்க எழுப்புதல் இடைநிறுத்தப்படும்; அப்போது அறிவிப்பில் \"கட்டளை சொல்லுங்கள்\" பயன்படுத்துங்கள்.",
-                          "Completely silent: no mic beeps, no vibration. Say \"Hey\" + wake name in your voice and keep speaking your command. It answers only if your voice matches; then keep giving commands without \"Hey\" until the screen turns off or you say stop. Other voices and sounds are fully ignored. While video/music is playing, wake listening pauses so playback is never interrupted; use \"Speak command\" in the notification then."))
+                        t("முழு அமைதி: மைக் ஒலி இல்லை, அதிர்வு இல்லை. உங்கள் குரலில் \"Hey\" + பெயர் சொல்லி, தொடர்ந்து கட்டளையைப் பேசுங்கள். குரல் பொருந்தினால் மட்டுமே பதில் சொல்லும்; பின் திரை அணையும் வரை \"Hey\" இல்லாமல் கட்டளைகள் தொடரலாம். மற்ற குரல்கள்/ஒலிகள் முழுவதும் புறக்கணிக்கப்படும். வீடியோ/பாடல் ஒலிக்கும்போது எழுப்புதல் இடைநிறுத்தப்படும் (reel குரல் தூண்டாது); ஆனால் அமர்வு தொடங்கிய பின், ஒலியைச் சிறிது குறைத்து \"scroll/next/like\" கட்டளைகளைக் கேட்கும், பின் ஒலி மீண்டும் வரும்.",
+                          "Completely silent: no mic beeps, no vibration. Say \"Hey\" + wake name in your voice and keep speaking your command. It answers only if your voice matches; then keep giving commands without \"Hey\" until the screen turns off or you say stop. Other voices and sounds are fully ignored. While video/music plays, wake listening pauses so reel voices never trigger it; but once a session has started, media volume ducks a little so scroll/next/like commands are heard over the audio, then volume is restored."))
                     ToggleRow(t("பின்னணியில் இயங்கு", "Run in background"), "", bg) { on ->
                         if (on) requestNeededPermissions()
                         bg = on; background = on
@@ -538,6 +542,40 @@ class MainActivity : ComponentActivity() {
                     Text(t("உங்கள் குரல் நிராகரிக்கப்பட்டால் குறைக்கவும்; மற்றவர் குரல் ஏற்கப்பட்டால் அதிகரிக்கவும்.",
                            "Lower it if your voice is rejected; raise it if another voice is accepted."),
                         color = TextDim, fontSize = 12.sp)
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionHeader(t("AI மூளை (Gemini)", "AI Brain (Gemini)"),
+                        t("இலவச Gemini API சாவியை ஒட்டினால், உதவியாளர் திரையை உண்மையாகப் பார்த்து, என்ன செய்ய வேண்டும் என்று தானே முடிவு செய்து, படிப்படியாகச் செய்யும். முன்கூட்டிய கட்டளைகள் மட்டும் அல்ல.\n\nஇலவச சாவி பெற: aistudio.google.com திறந்து, Google கணக்கில் உள்நுழைந்து, \"Get API key\" அழுத்தி, சாவியை நகலெடுத்து இங்கே ஒட்டுங்கள்.\n\nசாவி இந்தத் தொலைபேசியில் மட்டும் சேமிக்கப்படும். சாவி பயன்படுத்தும்போது மட்டும் திரையில் உள்ள உரை (படம் அல்ல) Google-க்கு அனுப்பப்படும். சாவி இல்லையெனில் உள்ளூர் முறை வேலை செய்யும்.",
+                          "Paste a free Gemini API key and the agent truly looks at the screen, decides what to do itself, and acts step by step - not just pre-fitted commands.\n\nGet a free key: open aistudio.google.com, sign in with Google, tap \"Get API key\", copy the key and paste it here.\n\nThe key is stored only on this phone. Screen text (never screenshots) is sent to Google only while the key is used. Without a key, the local engine is used."))
+                    AgentField(apiKey, { apiKey = it; geminiKey = it },
+                        t("Gemini API சாவி", "Gemini API key"))
+                    Spacer(Modifier.height(10.dp))
+                    GradientButton(
+                        t("சாவியைச் சோதி", "Test key"),
+                        enabled = apiKey.isNotBlank() && !testingKey) {
+                        testingKey = true
+                        keyStatus = t("சோதிக்கிறேன்...", "Testing...")
+                        AiBrain.testKey(this@MainActivity, apiKey.trim()) { ok, _ ->
+                            testingKey = false
+                            keyStatus = if (ok)
+                                t("AI மூளை வேலை செய்கிறது ✓", "AI brain is working ✓")
+                            else t("சாவி வேலை செய்யவில்லை, சரிபார்க்கவும்",
+                                   "Key did not work, please check it")
+                            if (ok) speak(keyStatus)
+                        }
+                    }
+                    if (keyStatus.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(keyStatus, color = Cyan, fontSize = 13.sp)
+                    }
+                    if (apiKey.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = { apiKey = ""; geminiKey = ""; keyStatus = "" }) {
+                            Text(t("சாவியை நீக்கு", "Remove key"), color = Cyan)
+                        }
+                    }
                 }
             }
             item {
