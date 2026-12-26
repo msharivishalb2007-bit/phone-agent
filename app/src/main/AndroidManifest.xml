@@ -7,6 +7,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lets the agent open apps from the background (BAL exemption) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Full-screen-intent fallback to bring the launch trampoline forward -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <queries>
         <intent>
@@ -29,6 +33,9 @@
         <activity android:name=".GameActivity" android:exported="false" />
         <activity android:name=".VoiceActivity" android:exported="false"
             android:excludeFromRecents="true" android:launchMode="singleTop" />
+        <activity android:name=".LaunchActivity" android:exported="false"
+            android:excludeFromRecents="true" android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
             android:name=".AgentAccessibilityService"
