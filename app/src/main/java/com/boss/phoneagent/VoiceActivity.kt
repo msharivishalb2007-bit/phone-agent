@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.boss.phoneagent.Prefs.tamil
+import com.boss.phoneagent.Prefs.voiceLock
 
 /**
  * Push-to-talk: opened from the background notification "Speak command"
@@ -43,8 +44,23 @@ class VoiceActivity : ComponentActivity() {
             finishSoon()
             return
         }
-        toast(if (tamil) "கட்டளை சொல்லுங்கள்" else "Speak your command")
-        listenOnce()
+        // Voiceprint first: only an enrolled voice may command. No phrase key.
+        toast(if (tamil) "உங்கள் குரலைச் சரிபார்க்கிறேன், பேசுங்கள்"
+              else "Verifying your voice, please speak")
+        VoicePrint.verify(this, 2.0) { name, score ->
+            if (name == null) {
+                val msg = if (Prefs.voicePrints(this).isEmpty() &&
+                        Prefs.run { voiceLock })
+                    if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first"
+                else if (tamil) "குரல் பொருந்தவில்லை" else "Voice did not match"
+                Prefs.log(this, "Push-to-talk voice rejected score=${"%.2f".format(score)}")
+                toast(msg); speak(msg); finishSoon()
+            } else {
+                Prefs.log(this, "Push-to-talk voice matched: $name ${"%.2f".format(score)}")
+                toast(if (tamil) "கட்டளை சொல்லுங்கள்" else "Speak your command")
+                listenOnce()
+            }
+        }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -74,12 +90,15 @@ class VoiceActivity : ComponentActivity() {
                     onError(SpeechRecognizer.ERROR_NO_MATCH); return
                 }
                 Prefs.log(this@VoiceActivity, "Push-to-talk heard: $spoken")
+                // Launch results are async (verified on screen), so wait
+                // for the callback; timeout fallback closes the activity.
+                window.decorView.postDelayed({ finishSoon() }, 9000)
                 CommandEngine.execute(this@VoiceActivity, spoken) { result ->
                     Prefs.log(this@VoiceActivity, "Push-to-talk result: $result")
                     toast(result)
                     speak(result)
+                    finishSoon()
                 }
-                finishSoon()
             }
             override fun onError(e: Int) {
                 if (done) return
