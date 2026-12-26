@@ -18,6 +18,14 @@ class AgentAccessibilityService : AccessibilityService() {
     }
     private val handler = Handler(android.os.Looper.getMainLooper())
     private var playing = false
+    private var playPackage = ""
+    private var lastGestureAt = 0L
+    /** Cooldown so queued/duplicate commands cannot machine-gun gestures. */
+    private fun gestureAllowed(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastGestureAt < 300) return false
+        lastGestureAt = now; return true
+    }
 
     override fun onServiceConnected() { instance = this }
     override fun onInterrupt() {}
@@ -48,11 +56,13 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     fun tap(x: Float, y: Float) {
+        if (!gestureAllowed()) return
         val path = Path().apply { moveTo(x, y) }
         dispatchGesture(GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null)
     }
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300) {
+        if (!gestureAllowed()) return
         val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
         dispatchGesture(GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build(), null, null)
@@ -75,10 +85,168 @@ class AgentAccessibilityService : AccessibilityService() {
     fun doubleTapCenter() {
         val m = resources.displayMetrics
         tap(m.widthPixels / 2f, m.heightPixels / 2f)
-        handler.postDelayed(Runnable { tap(m.widthPixels / 2f, m.heightPixels / 2f) }, 150)
+        handler.postDelayed(Runnable { lastGestureAt = 0L; tap(m.widthPixels / 2f, m.heightPixels / 2f) }, 350)
     }
     fun goBack() = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome() = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    // ---------- Screen analysis engine ----------
+    // The agent must SEE the screen before acting: dump the full
+    // accessibility tree into elements, fuzzy-match the target against
+    // what is actually visible, and only scroll/search as a last resort.
+    data class Element(
+        val text: String, val desc: String, val className: String,
+        val bounds: Rect, val clickable: Boolean, val editable: Boolean,
+        val scrollable: Boolean, val node: AccessibilityNodeInfo
+    ) {
+        val label: String get() = text.ifBlank { desc }
+    }
+
+    fun analyze(): List<Element> = allNodes().mapNotNull { n ->
+        val r = Rect(); n.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return@mapNotNull null
+        Element(
+            text = n.text?.toString()?.trim() ?: "",
+            desc = n.contentDescription?.toString()?.trim() ?: "",
+            className = n.className?.toString() ?: "",
+            bounds = r, clickable = n.isClickable, editable = n.isEditable,
+            scrollable = n.isScrollable, node = n
+        )
+    }
+
+    fun normText(x: String): String =
+        x.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+    /** exact > startsWith > contains > token overlap. 0 = no match. */
+    fun matchScore(label: String, query: String): Int {
+        val l = normText(label); val q = normText(query)
+        if (l.isBlank() || q.isBlank()) return 0
+        var score = 0
+        if (l == q) score += 100
+        if (l.startsWith(q)) score += 60
+        if (l.contains(q)) score += 55
+        if (q.contains(l) && l.length > 2) score += 45
+        val lt = l.split(" ").filter { it.isNotBlank() }
+        val qt = q.split(" ").filter { it.length > 1 }
+        if (qt.isNotEmpty()) {
+            val hit = qt.count { t -> lt.any { it == t || it.startsWith(t) || t.startsWith(it) } }
+            score += (hit * 40) / qt.size
+            if (hit == qt.size) score += 15
+        }
+        if (l.replace(" ", "") == q.replace(" ", "")) score += 80
+        return score
+    }
+
+    private fun hasClickableAncestor(n: AccessibilityNodeInfo?): Boolean {
+        var cur = n
+        while (cur != null) { if (cur.isClickable) return true; cur = cur.parent }
+        return false
+    }
+
+    /**
+     * Best visible element for [query]. Prefers elements that can
+     * actually be tapped (clickable or clickable parent, e.g. a chat
+     * row whose name is a child TextView). Editable/search fields are
+     * excluded unless [allowEditable] - typing into search when the
+     * target chat is visible was the reported bug.
+     */
+    fun findBest(query: String, allowEditable: Boolean = false,
+                 minScore: Int = 45): Element? {
+        val els = analyze().filter { it.label.isNotBlank() && (allowEditable || !it.editable) }
+        return els.map { el ->
+            var sc = maxOf(matchScore(el.text, query), matchScore(el.desc, query))
+            if (sc > 0) {
+                if (el.clickable || hasClickableAncestor(el.node)) sc += 10
+                // Penalise search boxes / hints so they never win over a real item.
+                val l = normText(el.label)
+                if (l.startsWith("search") || l.contains("search")) sc -= 60
+            }
+            el to sc
+        }.filter { it.second >= minScore }
+            .maxByOrNull { it.second }?.first
+    }
+
+    fun tapElement(el: Element): Boolean {
+        var cur: AccessibilityNodeInfo? = el.node
+        while (cur != null) {
+            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                Prefs.log(this, "Tap '${el.label}' via click bounds=${el.bounds}")
+                return true
+            }
+            cur = cur.parent
+        }
+        Prefs.log(this, "Tap '${el.label}' via gesture at ${el.bounds.centerX()},${el.bounds.centerY()}")
+        tap(el.bounds.centerX().toFloat(), el.bounds.centerY().toFloat())
+        return true
+    }
+
+    /**
+     * Tap [query] if visible; else scroll the list (up to [maxScrolls])
+     * re-analysing each screen; report via [onDone]. Never touches a
+     * search bar - the caller may use search only after this fails.
+     */
+    fun tapByName(query: String, maxScrolls: Int = 4,
+                  onDone: (Boolean, String) -> Unit) =
+        tapByCandidates(listOf(query), maxScrolls, onDone)
+
+    fun tapByCandidates(candidates: List<String>, maxScrolls: Int = 4,
+                        onDone: (Boolean, String) -> Unit) {
+        fun attempt(scroll: Int) {
+            for (q in candidates) {
+                val el = findBest(q)
+                if (el != null) {
+                    Prefs.log(this, "Match '$q' -> '${el.label}' scroll=$scroll bounds=${el.bounds}")
+                    onDone(tapElement(el), el.label); return
+                }
+            }
+            if (scroll >= maxScrolls) {
+                Prefs.log(this, "No match for $candidates after $scroll scrolls; visible=" +
+                    analyze().map { it.label }.filter { it.isNotBlank() }.distinct().take(12))
+                onDone(false, ""); return
+            }
+            Prefs.log(this, "Not visible $candidates, scrolling ${scroll + 1}/$maxScrolls")
+            scrollDown()
+            handler.postDelayed({ attempt(scroll + 1) }, 800)
+        }
+        attempt(0)
+    }
+
+    /** Editable field matching hint/desc (e.g. WhatsApp "Message"). */
+    fun findEditable(hints: List<String>): Element? {
+        val els = analyze().filter { it.editable }
+        if (els.isEmpty()) return null
+        // Hint match only. Falling back to any editable field typed
+        // into the WhatsApp search bar instead of the message box.
+        return els.maxByOrNull { el ->
+            hints.maxOfOrNull { h -> matchScore(el.label, h) } ?: 0
+        }?.takeIf { el -> hints.any { matchScore(el.label, it) >= 45 } }
+    }
+
+    fun setTextOn(el: Element, text: String): Boolean {
+        tap(el.bounds.centerX().toFloat(), el.bounds.centerY().toFloat())
+        val args = Bundle()
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        val ok = el.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        Prefs.log(this, "Set text on '${el.label}' ok=$ok")
+        return ok
+    }
+
+    /** Spoken summary: foreground app + main visible items. */
+    fun screenSummary(appLabel: String): String {
+        val els = analyze()
+        val items = els.filter { it.label.isNotBlank() }
+            .sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
+            .map { it.label.trim() }
+            .filter { it.length in 2..60 }
+            .distinct()
+        // Prefer tappable items (chats, buttons, modes) over body text.
+        val tappable = els.filter { it.label.isNotBlank() && (it.clickable || hasClickableAncestor(it.node)) }
+            .map { it.label.trim() }.filter { it.length in 2..40 }.distinct()
+        val main = (tappable + items).distinct().take(10)
+        Prefs.log(this, "Analyze $appLabel: $main")
+        return if (main.isEmpty()) appLabel
+               else "$appLabel: " + main.joinToString(", ")
+    }
 
     private fun collect(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>, depth: Int) {
         if (node == null || depth > 40 || out.size > 600) return
@@ -106,20 +274,9 @@ class AgentAccessibilityService : AccessibilityService() {
             .firstOrNull { it.lowercase().contains(q) }
     }
     fun findAndTap(query: String): Boolean {
-        val q = query.lowercase().trim()
-        if (q.isBlank()) return false
-        val node = allNodes().firstOrNull { n ->
-            val t = (n.text?.toString() ?: n.contentDescription?.toString() ?: "").lowercase()
-            t.contains(q)
-        } ?: return false
-        var cur: AccessibilityNodeInfo? = node
-        while (cur != null) {
-            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            cur = cur.parent
-        }
-        val r = Rect(); node.getBoundsInScreen(r)
-        if (r.width() > 0 && r.height() > 0) { tap(r.centerX().toFloat(), r.centerY().toFloat()); return true }
-        return false
+        val el = findBest(query) ?: return false
+        Prefs.log(this, "findAndTap '$query' -> '${el.label}'")
+        return tapElement(el)
     }
     fun pasteIntoFocused(text: String): Boolean {
         val focus = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -145,6 +302,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun startPlaying() {
         if (playing) return
         playing = true
+        playPackage = foregroundPackage()
         schedulePlay()
     }
     fun stopPlaying() { playing = false; handler.removeCallbacksAndMessages("play") }
@@ -153,6 +311,13 @@ class AgentAccessibilityService : AccessibilityService() {
         val delay = Random.nextLong(900, 2400)
         handler.postDelayed({
             if (!playing) return@postDelayed
+            // Screen changed unexpectedly (app switch / popup): stop.
+            // Random swipes on the wrong screen looked like a glitch.
+            val fg = foregroundPackage()
+            if (playPackage.isNotBlank() && fg.isNotBlank() && fg != playPackage) {
+                Prefs.log(this, "Play stopped: screen changed $playPackage -> $fg")
+                stopPlaying(); return@postDelayed
+            }
             val m = resources.displayMetrics
             val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
             val mistake = Random.nextInt(100) < 15

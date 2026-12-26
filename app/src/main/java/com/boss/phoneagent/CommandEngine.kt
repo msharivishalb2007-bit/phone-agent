@@ -9,12 +9,19 @@ import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.provider.AlarmClock
+import android.os.Handler
+import android.os.Looper
 import com.boss.phoneagent.Prefs.activeSession
 import com.boss.phoneagent.Prefs.pendingAction
 import com.boss.phoneagent.Prefs.tamil
 
 object CommandEngine {
     private var torchOn = false
+    private val handler = Handler(Looper.getMainLooper())
+    // Anti-glitch: duplicate suppression + action cooldown.
+    private var lastCmdNorm = ""
+    private var lastCmdAt = 0L
+    private var lastActionAt = 0L
 
     fun installedApps(c: Context): List<Pair<String, String>> {
         val pm = c.packageManager
@@ -36,6 +43,18 @@ object CommandEngine {
         fun r(ta: String, en: String) = speak(if (c.tamil) ta else en)
         Prefs.log(c, "Command: $raw")
         val hand = AgentAccessibilityService.instance
+        // Anti-glitch: same command repeated within 3s (recognizer
+        // echo / double final) is ignored silently - no gesture, no
+        // speech. Callback still fires so the session resumes.
+        val nowMs = System.currentTimeMillis()
+        if (cmd.isNotBlank() && cmd == lastCmdNorm && nowMs - lastCmdAt < 3000) {
+            Prefs.log(c, "Duplicate command ignored: $raw")
+            speakIn("")
+            return
+        }
+        lastCmdNorm = cmd; lastCmdAt = nowMs
+        // Any new command stops game-play / auto gestures immediately.
+        if (!listOf("play", "விளையாடு").any { it in cmd }) hand?.stopPlaying()
 
         // pending confirmation (send / call / emergency)
         if (c.pendingAction.isNotBlank()) {
@@ -85,10 +104,17 @@ object CommandEngine {
                 else if (hand?.pasteIntoFocused(text) == true) r("ஒட்டினேன்", "Pasted")
                 else needAccess(::r)
             }
-            listOf("read screen", "read this", "explain", "படி", "விளக்கு").any { it in cmd } -> {
-                val text = hand?.readAllText()?.take(600) ?: ""
-                if (text.isBlank()) needAccess(::r)
-                else speak(if (c.tamil) "திரையில் உள்ளது: $text" else "On screen: $text")
+            listOf("what is on screen", "what's on screen", "analyze", "analyse",
+                   "screen la enna", "திரையில் என்ன", "திரையைப் பார்",
+                   "read screen", "read this", "explain", "படி", "விளக்கு").any { it in cmd } -> {
+                if (hand == null) needAccess(::r)
+                else {
+                    val pkg = hand.foregroundPackage()
+                    val label = installedApps(c).firstOrNull { it.second == pkg }?.first
+                        ?: pkg.substringAfterLast('.')
+                    val summary = hand.screenSummary(label)
+                    speak(if (c.tamil) "திரையில்: $summary" else "On screen: $summary")
+                }
             }
             listOf("notification", "அறிவிப்பு").any { it in cmd } -> {
                 val n = AgentAccessibilityService.lastNotification
@@ -106,12 +132,34 @@ object CommandEngine {
                 AppLauncher.launchIntent(c, Intent(Intent.ACTION_VIEW, Uri.parse(url)),
                     "Translate", null, "மொழிபெயர்ப்பைத் திறந்தேன்", "Opened translation", ::r)
             }
+            // "send hi message to personal notes" / "message X hi":
+            // open the visible chat row, type, tap Send. No search-bar
+            // typing when the chat is on screen.
+            parseSendMessage(cmd) != null -> {
+                val (contact, msg) = parseSendMessage(cmd)!!
+                if (hand == null) needAccess(::r)
+                else whatsappSend(c, contact, msg, ::r)
+            }
             listOf("whatsapp", "வாட்ஸ்அப்").any { it in cmd } &&
                 listOf("message", "send", "text", "அனுப்பு", "செய்தி").any { it in cmd } -> {
                 val msg = raw.substringAfter(":", "").ifBlank { raw }
                 c.pendingAction = "whatsapp|$msg"
                 r("WhatsApp செய்தி அனுப்பவா? ஆமாம் என்று சொல்லுங்கள்",
                   "Send this WhatsApp message? Say yes to confirm")
+            }
+            // Camera: "record video" = VIDEO mode + shutter, NEVER
+            // screen recording (that needs explicit "screen record").
+            listOf("screen record", "திரை பதிவு").any { it in cmd } -> {
+                r("திரை பதிவு இன்னும் இல்லை", "Screen recording is not available yet")
+            }
+            listOf("record", "video", "வீடியோ", "பதிவு").any { it in cmd } &&
+                listOf("camera", "record", "video", "வீடியோ", "பதிவு", "எடு").any { it in cmd } &&
+                listOf("youtube", "reel", "watch", "play", "call", "பார்").none { it in cmd } -> {
+                if (hand == null) needAccess(::r) else cameraFlow(c, video = true, ::r)
+            }
+            listOf("take photo", "take a photo", "photo edu", "புகைப்படம் எடு",
+                   "போட்டோ எடு", "capture").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else cameraFlow(c, video = false, ::r)
             }
             listOf("emergency", "அவசரம்").any { it in cmd } -> {
                 c.pendingAction = "call|112"
@@ -150,15 +198,17 @@ object CommandEngine {
                 if (hand == null) needAccess(::r)
                 else { hand.startPlaying(); r("மனிதனைப் போல விளையாடுகிறேன்", "Playing like a human") }
             }
-            listOf("select", "tap", "click", "தேர்ந்தெடு", "அழுத்து").any { it in cmd } -> {
-                val q = cmd.replace("select", "").replace("tap", "").replace("click", "")
-                    .replace("தேர்ந்தெடு", "").trim()
-                if (hand?.findAndTap(q) == true) r("தேர்ந்தெடுத்தேன்", "Selected")
-                else r("அது திரையில் இல்லை", "That is not on screen")
-            }
-            listOf("next", "scroll", "adutha", "அடுத்த").any { it in cmd } -> {
+            listOf("select", "tap", "click", "go into", "go to", "enter",
+                   "தேர்ந்தெடு", "அழுத்து", "உள்ளே போ", "ulla po").any { it in cmd } -> {
+                val q = extractTarget(cmd)
                 if (hand == null) needAccess(::r)
-                else { hand.scrollDown(); r("அடுத்தது", "Next") }
+                else if (q.isBlank()) r("எதைத் திறக்க வேண்டும்?", "What should I open?")
+                else tapTarget(c, q, ::r)
+            }
+            listOf("next", "scroll", "adutha", "அடுத்த", "கீழே").any { it in cmd } -> {
+                if (hand == null) needAccess(::r)
+                else if (nowMs - lastActionAt < 700) speakIn("") // cooldown
+                else { lastActionAt = nowMs; hand.scrollDown(); r("அடுத்தது", "Next") }
             }
             listOf("previous", "முந்தைய").any { it in cmd } -> {
                 if (hand == null) needAccess(::r)
@@ -194,7 +244,24 @@ object CommandEngine {
                 if (text.isNotBlank() && hand?.pasteIntoFocused(text) == true)
                     r("எழுதினேன்", "Typed") else needAccess(::r)
             }
-            listOf("open", "launch", "திற", "ஓபன்", "ஓபன").any { it in cmd } -> openNamedApp(c, cmd, ::r)
+            listOf("open", "launch", "திற", "ஓபன்", "ஓபன").any { it in cmd } -> {
+                val q = extractTarget(cmd)
+                // "open personal notes" inside WhatsApp = tap the chat,
+                // not launch an app. App only on alias/strong match.
+                val appQ = cmd.replace("open", "").replace("launch", "")
+                    .replace("திற", "").replace("ஓபன்", "").trim()
+                val strongApp = aliases.keys.any { norm(appQ).contains(norm(it)) } ||
+                    (installedApps(c).maxOfOrNull { scoreApp(it.first, appQ) } ?: 0) >= 70
+                val inWhatsApp = hand?.foregroundPackage() == "com.whatsapp"
+                when {
+                    hand != null && inWhatsApp && !strongApp && q.isNotBlank() ->
+                        tapTarget(c, q, ::r)
+                    strongApp -> openNamedApp(c, cmd, ::r)
+                    hand != null && q.isNotBlank() && hand.findBest(q) != null ->
+                        tapTarget(c, q, ::r)
+                    else -> openNamedApp(c, cmd, ::r)
+                }
+            }
             else -> generalFallback(c, raw, cmd, ::r)
         }
     }
@@ -276,11 +343,14 @@ object CommandEngine {
         if (best != null && scoreApp(best.first, cmd) >= 40) {
             openNamedApp(c, cmd, r); return
         }
-        // 2) tap on-screen text matching words
+        // 2) tap on-screen element only on a strong analyzed match.
+        // Weak word matches tapped random things (glitch reports).
         if (hand != null) {
-            val words = norm(cmd).split(" ").filter { it.length > 2 }
-            for (w in words) if (hand.findAndTap(w)) {
-                r("அழுத்தினேன்", "Tapped $w"); return
+            val el = hand.findBest(cmd, minScore = 70)
+            if (el != null) {
+                Prefs.log(c, "Fallback tap '${el.label}' for '$cmd'")
+                hand.tapElement(el)
+                r("அழுத்தினேன்", "Tapped ${el.label}"); return
             }
         }
         // 3) type dictated text if a field is focused/editable
@@ -291,6 +361,174 @@ object CommandEngine {
         AppLauncher.launchIntent(c, Intent(Intent.ACTION_VIEW,
             Uri.parse("https://www.google.com/search?q=" + Uri.encode(raw.trim()))),
             "Search", null, "தேடுகிறேன்", "Searching for that", r)
+    }
+
+
+    /** Strip command verbs, leaving the thing to tap/open. */
+    private fun extractTarget(cmd: String): String {
+        var q = " $cmd "
+        listOf("go into", "go to", "open", "launch", "select", "tap", "click",
+               "enter", "please", "the", "chat", "contact", "option",
+               "தேர்ந்தெடு", "அழுத்து", "உள்ளே போ", "ulla po", "திற", "ஓபன்",
+               "பண்ணு", "pannu", "in whatsapp", "whatsapp la", "whatsapp")
+            .forEach { q = q.replace(" $it ", " ") }
+        return q.trim()
+    }
+
+    /** "send hi message to X" / "send hi to X" / "message X hi" -> (X, hi) */
+    private fun parseSendMessage(cmd: String): Pair<String, String>? {
+        val patterns = listOf(
+            Regex("""send (.+?) (?:message )?to (.+)"""),
+            Regex("""message (.+?)[: ] (.+)"""),
+            Regex("""(.+?) ku (.+?) (?:message )?anuppu"""),
+            Regex("""(.+?)க்கு (.+?) அனுப்பு""")
+        )
+        for ((i, re) in patterns.withIndex()) {
+            val m = re.find(cmd) ?: continue
+            val (a, b) = m.groupValues[1].trim() to m.groupValues[2].trim()
+            if (a.isBlank() || b.isBlank()) continue
+            // pattern 0: a=message b=contact; others: a=contact b=message
+            return if (i == 0) b to a else a to b
+        }
+        return null
+    }
+
+    private fun contactCandidates(name: String): List<String> {
+        val n = norm(name)
+        val out = mutableListOf(name)
+        if (listOf("personal", "notes", "note", "myself", "enakku").any { it in n }) {
+            out += listOf("Personal Notes", "Personal Note", "My Notes",
+                          "Message yourself", "You")
+        }
+        return out.distinct()
+    }
+
+    /**
+     * Tap a named on-screen target: visible first, scroll-search next,
+     * in-app search bar ONLY as last resort.
+     */
+    private fun tapTarget(c: Context, q: String, r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance
+        if (hand == null) { needAccess(r); return }
+        hand.tapByCandidates(contactCandidates(q), maxScrolls = 4) { ok, label ->
+            if (ok) { r("$label திறந்தேன்", "Opened $label"); return@tapByCandidates }
+            // Last resort: search field.
+            val field = hand.findEditable(listOf("search", "தேடு"))
+            if (field == null) {
+                r("$q திரையில் கிடைக்கவில்லை", "Could not find $q on screen")
+                return@tapByCandidates
+            }
+            Prefs.log(c, "Search-bar last resort for '$q'")
+            hand.setTextOn(field, q)
+            handler.postDelayed({
+                hand.tapByCandidates(contactCandidates(q), maxScrolls = 2) { ok2, label2 ->
+                    if (ok2) r("$label2 திறந்தேன்", "Opened $label2")
+                    else r("$q கிடைக்கவில்லை", "Could not find $q")
+                }
+            }, 1200)
+        }
+    }
+
+    private fun whatsappSend(c: Context, contact: String, msg: String,
+                             r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        fun inChat() {
+            // Already inside a chat? Message input visible = send there.
+            val input = hand.findEditable(listOf("message", "type a message", "செய்தி"))
+            if (input != null && hand.foregroundPackage() == "com.whatsapp" &&
+                hand.findBest(contact, minScore = 90) == null) {
+                typeAndSend(c, msg, r); return
+            }
+            hand.tapByCandidates(contactCandidates(contact), maxScrolls = 5) { ok, label ->
+                if (!ok) {
+                    // search last resort, then tap result
+                    val field = hand.findEditable(listOf("search"))
+                    if (field == null) {
+                        r("$contact கிடைக்கவில்லை", "Could not find $contact")
+                        return@tapByCandidates
+                    }
+                    Prefs.log(c, "WhatsApp search last resort for '$contact'")
+                    hand.setTextOn(field, contact)
+                    handler.postDelayed({
+                        hand.tapByCandidates(contactCandidates(contact), maxScrolls = 2) { ok2, _ ->
+                            if (ok2) handler.postDelayed({ typeAndSend(c, msg, r) }, 1000)
+                            else r("$contact கிடைக்கவில்லை", "Could not find $contact")
+                        }
+                    }, 1200)
+                } else {
+                    Prefs.log(c, "WhatsApp chat opened: $label")
+                    handler.postDelayed({ typeAndSend(c, msg, r) }, 1000)
+                }
+            }
+        }
+        if (hand.foregroundPackage() == "com.whatsapp") inChat()
+        else AppLauncher.launchApp(c, "WhatsApp", "com.whatsapp") { ta, en ->
+            if (en.startsWith("Opened") || ta.contains("திறந்தேன்"))
+                handler.postDelayed({ inChat() }, 600)
+            else r(ta, en)
+        }
+    }
+
+    private fun typeAndSend(c: Context, msg: String, r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        val input = hand.findEditable(listOf("message", "type a message", "செய்தி"))
+        if (input == null) { r("செய்தி பெட்டி கிடைக்கவில்லை", "Message box not found"); return }
+        hand.setTextOn(input, msg)
+        handler.postDelayed({
+            val send = hand.findBest("send", minScore = 60)
+                ?: hand.analyze().firstOrNull {
+                    it.desc.lowercase().contains("send") && it.clickable }
+            if (send != null) {
+                hand.tapElement(send)
+                r("செய்தி அனுப்பினேன்", "Message sent")
+            } else r("அனுப்பு பொத்தான் கிடைக்கவில்லை", "Send button not found")
+        }, 700)
+    }
+
+    private fun cameraFlow(c: Context, video: Boolean, r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        fun inCamera() {
+            // 1) mode label at the bottom (VIDEO / PHOTO)
+            val mode = if (video) listOf("video", "வீடியோ") else listOf("photo", "புகைப்படம்")
+            val modeEl = mode.firstNotNullOfOrNull { hand.findBest(it, minScore = 80) }
+            if (modeEl != null) {
+                Prefs.log(c, "Camera mode tap '${modeEl.label}'")
+                hand.tapElement(modeEl)
+            } else Prefs.log(c, "Camera mode label not found, trying shutter directly")
+            handler.postDelayed({
+                // 2) shutter / record button by description, else the
+                // large round button near bottom-centre.
+                val shutter = listOf("record", "shutter", "capture", "take photo",
+                                     "start recording", "பதிவு")
+                    .firstNotNullOfOrNull { hand.findBest(it, minScore = 60) }
+                    ?: hand.analyze().filter { it.clickable }
+                        .maxByOrNull { el ->
+                            val m = hand.resources.displayMetrics
+                            val cx = kotlin.math.abs(el.bounds.centerX() - m.widthPixels / 2)
+                            val bottom = el.bounds.centerY() > m.heightPixels * 0.7
+                            if (bottom) (10000 - cx) + el.bounds.width() else -1
+                        }?.takeIf { it.bounds.centerY() >
+                            hand.resources.displayMetrics.heightPixels * 0.7 }
+                if (shutter != null) {
+                    Prefs.log(c, "Camera shutter tap '${shutter.label}' bounds=${shutter.bounds}")
+                    hand.tapElement(shutter)
+                    if (video) r("வீடியோ பதிவு தொடங்கினேன்", "Recording video")
+                    else r("புகைப்படம் எடுத்தேன்", "Photo taken")
+                } else r("பதிவு பொத்தான் கிடைக்கவில்லை", "Record button not found")
+            }, if (modeEl != null) 900 else 200)
+        }
+        val fg = hand.foregroundPackage()
+        if (fg.contains("camera")) inCamera()
+        else {
+            val cam = installedApps(c).firstOrNull {
+                it.second.contains("camera") || norm(it.first) == "camera" }
+            if (cam == null) { r("கேமரா கிடைக்கவில்லை", "Camera not found"); return }
+            AppLauncher.launchApp(c, cam.first, cam.second) { ta, en ->
+                if (en.startsWith("Opened") || ta.contains("திறந்தேன்"))
+                    handler.postDelayed({ inCamera() }, 800)
+                else r(ta, en)
+            }
+        }
     }
 
     private fun runPending(c: Context, pending: String, speak: (String) -> Unit) {

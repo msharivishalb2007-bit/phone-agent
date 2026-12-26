@@ -47,6 +47,41 @@ class BackgroundService : Service() {
     private var running = false
     private var listening = false
     private var errorStreak = 0
+    // Media ducking: during an active session, reel/music volume is
+    // lowered to ~30% while listening so the owner's short commands
+    // ("scroll", "next", "like") are heard over the audio, then the
+    // exact saved volume is restored. Wake listening still pauses
+    // during media so reel speech can never trigger the agent.
+    private var savedMusicVolume = -1
+    private var mediaDucked = false
+
+    private fun duckMedia() {
+        BeepSilencer.unmute() // settle any beep-mute before reading volume
+        try {
+            val am = getSystemService(AudioManager::class.java)
+            if (!am.isMusicActive || mediaDucked) return
+            val vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (vol <= 1) return
+            savedMusicVolume = vol
+            am.setStreamVolume(AudioManager.STREAM_MUSIC,
+                maxOf(1, (vol * 0.3f).toInt()), 0)
+            mediaDucked = true
+            Prefs.log(this, "Media ducked $vol -> ${maxOf(1, (vol * 0.3f).toInt())} for session listening")
+        } catch (_: Exception) {}
+    }
+
+    private fun restoreMedia() {
+        if (!mediaDucked) return
+        BeepSilencer.unmute() // else its pending restore re-ducks volume
+        try {
+            val am = getSystemService(AudioManager::class.java)
+            if (savedMusicVolume >= 0)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0)
+            Prefs.log(this, "Media volume restored to $savedMusicVolume")
+        } catch (_: Exception) {}
+        mediaDucked = false
+        savedMusicVolume = -1
+    }
     private val listenRunnable = Runnable { listen() }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -104,6 +139,7 @@ class BackgroundService : Service() {
         OrbOverlay.hide()
         try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
+        restoreMedia()
         BeepSilencer.unmute()
         try { recognizer?.cancel() } catch (_: Exception) {}
         recognizer?.destroy()
@@ -140,6 +176,8 @@ class BackgroundService : Service() {
     private fun endSession() {
         sessionActive = false
         awaitingCommand = false
+        restoreMedia()
+        AgentAccessibilityService.instance?.stopPlaying()
         OrbOverlay.hide()
     }
 
@@ -236,6 +274,7 @@ class BackgroundService : Service() {
 
     private fun execute(cmd: String) {
         Prefs.log(this, "Command: $cmd")
+        restoreMedia() // full volume back while command runs / reply speaks
         executing = true
         // Release mic/audio focus BEFORE launching apps or speaking, so
         // the recognizer never competes with the command it just heard.
@@ -264,12 +303,15 @@ class BackgroundService : Service() {
         // Never restart the recognizer over a running command or the
         // agent's own reply.
         if (executing || tts?.isSpeaking == true) { scheduleRestart(800); return }
-        // Reels/media protection: while media audio is playing, do NOT
-        // start recognizer cycles at all. They duck/interrupt playback
-        // and reel speech triggers the mic. Wake is paused during
-        // playback (documented in Settings); the notification
-        // push-to-talk action still works. Poll silently, no mic.
-        if (mediaPlaying()) { scheduleRestart(3000); return }
+        // Reels/media: WAKE listening pauses during playback so reel
+        // speech can never trigger the agent. But once a session is
+        // active (hey + voice already matched), keep command listening
+        // even while media plays, ducking media to ~30% so short
+        // commands are heard over the reel audio.
+        if (mediaPlaying() && !sessionActive && !awaitingCommand) {
+            scheduleRestart(3000); return
+        }
+        if (sessionActive || awaitingCommand) duckMedia()
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             scheduleRestart(6000)
             return
