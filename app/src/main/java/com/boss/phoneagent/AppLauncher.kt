@@ -142,6 +142,12 @@ object AppLauncher {
             }
             verify(1600) { ok -> if (ok) succeed("fallback") else tryFallbacks(index + 1) }
         }
+        fun tryFullScreenIntent() {
+            Prefs.log(appCtx, "Launch $label via full-screen intent")
+            val sent = postFullScreenIntent(appCtx, label, pkg, main)
+            if (!sent) { tryFallbacks(0); return }
+            verify(2500) { ok -> if (ok) succeed("fullScreenIntent") else tryFallbacks(0) }
+        }
         fun tryOverlayLaunch() {
             // Some OEMs only honour the BAL exemption while an overlay
             // window is actually visible. Flash a 1x1 transparent
@@ -173,12 +179,6 @@ object AppLauncher {
                 tryFullScreenIntent(); return
             }
             verify(2200) { ok -> if (ok) succeed("overlay") else tryFullScreenIntent() }
-        }
-        fun tryFullScreenIntent() {
-            Prefs.log(appCtx, "Launch $label via full-screen intent")
-            val sent = postFullScreenIntent(appCtx, label, pkg, main)
-            if (!sent) { tryFallbacks(0); return }
-            verify(2500) { ok -> if (ok) succeed("fullScreenIntent") else tryFallbacks(0) }
         }
 
         // Attempt 1: direct. Foreground activity always works; background
