@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.net.Uri
@@ -17,10 +18,17 @@ object CommandEngine {
     private var torchOn = false
 
     fun installedApps(c: Context): List<Pair<String, String>> {
+        val pm = c.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return c.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
-            .map { it.loadLabel(c.packageManager).toString() to it.activityInfo.packageName }
-            .distinctBy { it.second }.sortedBy { it.first.lowercase() }
+        val fromQuery = pm.queryIntentActivities(intent, 0)
+            .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+        val fromAll = try {
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+                .map { pm.getApplicationLabel(it).toString() to it.packageName }
+        } catch (e: Exception) { emptyList() }
+        return (fromQuery + fromAll).distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
     }
 
     fun execute(c: Context, raw: String, speak: (String) -> Unit) {
@@ -172,28 +180,122 @@ object CommandEngine {
                 c.startActivity(Intent(c, GameActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-            else -> openNamedApp(c, cmd, ::r)
+            listOf("swipe left", "இடது").any { it in cmd } -> hand?.swipeLeft()
+            listOf("swipe right", "வலது").any { it in cmd } -> hand?.swipeRight()
+            listOf("type ", "write ", "எழுது").any { cmd.startsWith(it) } -> {
+                val text = raw.substringAfter(" ", "").trim()
+                if (text.isNotBlank() && hand?.pasteIntoFocused(text) == true)
+                    r("எழுதினேன்", "Typed") else needAccess(::r)
+            }
+            else -> generalFallback(c, raw, cmd, ::r)
         }
     }
 
     private fun needAccess(r: (String, String) -> Unit) =
         r("முதலில் அணுகல் அமைப்பை இயக்குங்கள்", "Please turn on accessibility first")
 
-    private fun openNamedApp(c: Context, cmd: String, r: (String, String) -> Unit) {
-        val q = cmd.replace("open", "").replace("திற", "").replace("launch", "").trim()
-        if (q.isBlank()) { r("இந்தக் கட்டளையை இன்னும் கற்றுக்கொள்ளவில்லை", "I have not learned this command yet"); return }
+    private val aliases = mapOf(
+        "youtube" to "com.google.android.youtube", "யூடியூப்" to "com.google.android.youtube",
+        "whatsapp" to "com.whatsapp", "வாட்ஸ்அப்" to "com.whatsapp",
+        "instagram" to "com.instagram.android", "இன்ஸ்டாகிராம்" to "com.instagram.android",
+        "chrome" to "com.android.chrome", "gmail" to "com.google.android.gm",
+        "maps" to "com.google.android.apps.maps", "வரைபடம்" to "com.google.android.apps.maps",
+        "photos" to "com.google.android.apps.photos", "புகைப்படம்" to "com.google.android.apps.photos",
+        "camera" to "com.android.camera", "கேமரா" to "com.android.camera",
+        "settings" to "com.android.settings", "அமைப்புகள்" to "com.android.settings",
+        "play store" to "com.android.vending", "telegram" to "org.telegram.messenger",
+        "facebook" to "com.facebook.katana", "spotify" to "com.spotify.music"
+    )
+
+    private fun norm(x: String) = x.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+    private fun scoreApp(label: String, q: String): Int {
+        val l = norm(label); val nq = norm(q)
+        if (l.isBlank() || nq.isBlank()) return 0
+        var score = 0
+        if (l == nq) score += 100
+        if (l.startsWith(nq)) score += 60
+        if (l.contains(nq)) score += 50
+        if (nq.contains(l) && l.length > 2) score += 40
+        val lt = l.split(" ").toSet(); val qt = nq.split(" ").filter { it.length > 1 }
+        score += qt.count { t -> lt.any { it.startsWith(t) || t.startsWith(it) } } * 20
+        if (l.replace(" ", "") == nq.replace(" ", "")) score += 80
+        return score
+    }
+
+    /** Returns true if an app was opened or a definite answer was spoken. */
+    private fun openNamedApp(c: Context, cmd: String, r: (String, String) -> Unit): Boolean {
+        val q = cmd.replace("open", "").replace("launch", "").replace("start", "")
+            .replace("திற", "").replace("please", "").trim()
+        if (q.isBlank()) return false
         val all = installedApps(c)
-        val app = all.firstOrNull { a -> a.first.lowercase().contains(q) }
-            ?: all.firstOrNull { a -> q.split(" ").any { w -> w.length > 2 && a.first.lowercase().contains(w) } }
-        if (app == null) { r("அந்தச் செயலி கிடைக்கவில்லை", "That app was not found"); return }
-        if (!Prefs.canAccess(c, app.second)) {
-            r("இந்தச் செயலிக்கு அனுமதி இல்லை", "This app is not allowed in settings"); return
+        val aliasPkg = aliases.entries.firstOrNull { norm(q).contains(norm(it.key)) }?.value
+        val ranked = all.map { it to scoreApp(it.first, q) }
+            .filter { it.second > 0 }.sortedByDescending { it.second }
+        val app = (if (aliasPkg != null) all.firstOrNull { it.second == aliasPkg } else null)
+            ?: ranked.firstOrNull()?.first
+        if (app == null) {
+            val near = all.sortedByDescending { scoreApp(it.first, q) }.take(3)
+                .joinToString(", ") { it.first }
+            r("அந்தச் செயலி கிடைக்கவில்லை. அருகில் உள்ளவை: $near",
+              "App not found. Closest: $near")
+            return true
         }
-        val launch = c.packageManager.getLaunchIntentForPackage(app.second)
-        if (launch != null) {
-            c.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            r("${app.first} திறந்தேன்", "Opening ${app.first}")
-        } else r("திறக்க முடியவில்லை", "Could not open it")
+        if (!Prefs.canAccess(c, app.second)) {
+            r("${app.first} தடுக்கப்பட்டுள்ளது. அமைப்புகளில் அனுமதி கொடுங்கள்",
+              "${app.first} is blocked. Allow it in settings")
+            return true
+        }
+        val pm = c.packageManager
+        val launch = pm.getLaunchIntentForPackage(app.second)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        val ok = try {
+            if (launch != null) { c.startActivity(launch); true }
+            else {
+                val main = pm.queryIntentActivities(
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setPackage(app.second), 0).firstOrNull()
+                if (main != null) {
+                    c.startActivity(Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setComponent(ComponentName(app.second, main.activityInfo.name))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+                    true
+                } else false
+            }
+        } catch (e: Exception) { Prefs.log(c, "open failed ${app.second}: ${e.message}"); false }
+        if (ok) r("${app.first} திறந்தேன்", "Opened ${app.first}")
+        else r("${app.first} திறக்க முடியவில்லை", "Could not open ${app.first}")
+        return true
+    }
+
+    // ANY command: act immediately, never a dead end.
+    private fun generalFallback(c: Context, raw: String, cmd: String, r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance
+        // 1) open app fuzzy (covers "youtube", "beach buggy open pannu" style)
+        val all = installedApps(c)
+        val best = all.maxByOrNull { scoreApp(it.first, cmd) }
+        if (best != null && scoreApp(best.first, cmd) >= 40) {
+            openNamedApp(c, cmd, r); return
+        }
+        // 2) tap on-screen text matching words
+        if (hand != null) {
+            val words = norm(cmd).split(" ").filter { it.length > 2 }
+            for (w in words) if (hand.findAndTap(w)) {
+                r("அழுத்தினேன்", "Tapped $w"); return
+            }
+        }
+        // 3) type dictated text if a field is focused/editable
+        if (hand != null && hand.hasEditableField()) {
+            if (hand.pasteIntoFocused(raw.trim())) { r("எழுதினேன்", "Typed"); return }
+        }
+        // 4) web search for the query
+        c.startActivity(Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://www.google.com/search?q=" + Uri.encode(raw.trim())))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        r("தேடுகிறேன்", "Searching for that")
     }
 
     private fun runPending(c: Context, pending: String, speak: (String) -> Unit) {
