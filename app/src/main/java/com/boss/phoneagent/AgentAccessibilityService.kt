@@ -25,11 +25,26 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        event.packageName?.let { currentPackage = it.toString() }
+        // Only window events say what is on screen. Notification events
+        // carry the posting app's package and must not fake "app opened".
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            event.packageName?.let { currentPackage = it.toString() }
+        }
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             val t = event.text.joinToString(" ").trim()
             if (t.isNotBlank()) lastNotification = t
         }
+    }
+
+    /** Package actually in the foreground window right now. */
+    fun foregroundPackage(): String {
+        val rootPkg = try { rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+        if (!rootPkg.isNullOrBlank()) {
+            currentPackage = rootPkg
+            return rootPkg
+        }
+        return currentPackage
     }
 
     fun tap(x: Float, y: Float) {
