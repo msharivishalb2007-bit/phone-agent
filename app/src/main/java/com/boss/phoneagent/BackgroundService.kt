@@ -18,6 +18,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import com.boss.phoneagent.Prefs.tamil
+import com.boss.phoneagent.Prefs.voiceLock
 import com.boss.phoneagent.Prefs.wakeName
 import java.util.Locale
 
@@ -119,44 +120,68 @@ class BackgroundService : Service() {
         muted = false
     }
 
-    private fun wakeVariants(): List<String> {
+    // STRICT wake: ONLY the exact user-set wake name phrase triggers.
+    // No fallbacks, no partial-word matches, other sounds/voices ignored.
+    private fun matchWake(spoken: String): String? {
         val wake = wakeName.lowercase().trim()
-        if (wake.isBlank()) return listOf("hey agent", "agent")
-        val parts = wake.split(Regex("\\s+")).filter { it.length > 2 }
-        return (listOf(wake) + parts + listOf("hey agent", "agent")).distinct()
+        if (wake.isBlank()) return null
+        val s = spoken.lowercase().trim()
+        val pattern = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(wake) + "(?![\\p{L}\\p{N}])")
+        val m = pattern.find(s) ?: return null
+        return s.substring(m.range.last + 1).trim()
+            .trimStart(',', '.', '!', '?', '-', ':').trim()
     }
 
-    private fun matchWake(spoken: String): String? {
-        val s = spoken.lowercase().trim()
-        for (w in wakeVariants()) {
-            val idx = s.indexOf(w)
-            if (idx >= 0) return s.substring(idx + w.length).trim()
-                .trimStart(',', '.', '!', '?', '-', ':').trim()
+    // Enrolled voice = voice key phrase. If lock ON, wake must be followed
+    // by an enrolled phrase (in same utterance or as the command prefix).
+    // Returns command text if authorised, "" if wake only, null if rejected.
+    private fun authorisedCommand(rest: String): String? {
+        if (!voiceLock) return rest
+        val entries = Prefs.voiceEntries(this)
+        if (entries.isEmpty()) {
+            speak(if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first")
+            return null
         }
-        return null
+        val r = rest.lowercase().trim()
+        for ((_, phrase) in entries) {
+            if (phrase.isNotBlank() && r.startsWith(phrase)) {
+                return r.removePrefix(phrase).trim().trimStart(',', '.', ':').trim()
+            }
+        }
+        return null // silently ignore: not an enrolled voice key
     }
 
     private fun handleSpoken(spokenRaw: String, partial: Boolean): Boolean {
         val spoken = spokenRaw.lowercase().trim()
         if (spoken.isBlank()) return false
         if (awaitingCommand) {
-            if (partial) return false // wait for final command text
+            if (partial) return false
             awaitingCommand = false
-            Prefs.log(this, "BG command: $spoken")
-            CommandEngine.execute(this, spoken) { speak(it) }
+            val cmd = authorisedCommand(spoken) ?: run {
+                Prefs.log(this, "BG rejected (voice key)"); return true
+            }
+            if (cmd.isBlank()) { awaitingCommand = true; return true }
+            Prefs.log(this, "BG command: $cmd")
+            CommandEngine.execute(this, cmd) { speak(it) }
             return true
         }
-        val rest = matchWake(spoken) ?: return false
+        val rest = matchWake(spoken) ?: return false // ignore all other sound/voice
+        if (partial && rest.isBlank()) return false // wait for final
         if (rest.isBlank()) {
-            if (partial) return false
             awaitingCommand = true
             Prefs.log(this, "BG wake heard, awaiting command")
-            speak(if (tamil) "சொல்லுங்கள்" else "Yes, tell me")
-        } else {
-            if (partial && rest.split(" ").size < 2) return false
-            Prefs.log(this, "BG wake+command: $rest")
-            CommandEngine.execute(this, rest) { speak(it) }
+            speak(if (tamil) "சொல்லுங்கள்" else "Yes")
+            return true
         }
+        val cmd = authorisedCommand(rest) ?: run {
+            // Wake heard but no voice key yet: wait for key+command next.
+            awaitingCommand = true
+            Prefs.log(this, "BG wake, awaiting voice key")
+            return true
+        }
+        if (cmd.isBlank()) { awaitingCommand = true; return true }
+        Prefs.log(this, "BG wake+command: $cmd")
+        CommandEngine.execute(this, cmd) { speak(it) }
         return true
     }
 
@@ -197,7 +222,7 @@ class BackgroundService : Service() {
                 if (!handled && matches.isNotEmpty()) {
                     Prefs.log(this@BackgroundService, "BG heard (no wake): ${matches.first()}")
                 }
-                scheduleRestart(1200)
+                scheduleRestart(400)
             }
             override fun onError(error: Int) {
                 listening = false
@@ -205,7 +230,7 @@ class BackgroundService : Service() {
                 val delay = when (error) {
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 3000L
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 2000L
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 600L
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                         Prefs.log(this@BackgroundService, "BG mic permission missing")
                         8000L
