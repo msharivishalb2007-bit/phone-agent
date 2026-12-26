@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -39,6 +40,7 @@ import com.boss.phoneagent.Prefs.chosenVoice
 import com.boss.phoneagent.Prefs.enabledApps
 import com.boss.phoneagent.Prefs.tamil
 import com.boss.phoneagent.Prefs.voiceLock
+import com.boss.phoneagent.Prefs.voiceThreshold
 import com.boss.phoneagent.Prefs.wakeName
 import java.util.Locale
 
@@ -54,6 +56,12 @@ private val AccentGradient = Brush.linearGradient(listOf(Violet, Cyan))
 
 class MainActivity : ComponentActivity() {
     private lateinit var tts: TextToSpeech
+    private var resumeTick by mutableIntStateOf(0)
+
+    override fun onResume() {
+        super.onResume()
+        resumeTick++ // re-check overlay permission after returning from Settings
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -225,7 +233,7 @@ class MainActivity : ComponentActivity() {
                         when (tab) {
                             0 -> HomeTab(::t)
                             1 -> SessionsTab(::t)
-                            2 -> SettingsTab(::t)
+                            2 -> SettingsTab(::t, resumeTick)
                             else -> TasksTab(::t)
                         }
                     }
@@ -247,12 +255,23 @@ class MainActivity : ComponentActivity() {
                     .background(AccentGradient)
                     .border(2.dp, GlassBorder, CircleShape)
                     .clickable(enabled = !listening) {
-                        listening = true; status = t("கேட்கிறேன்...", "Listening...")
+                        listening = true
+                        status = t("குரலைச் சரிபார்க்கிறேன், பேசுங்கள்...",
+                                   "Verifying your voice, please speak...")
+                        VoicePrint.verify(this@MainActivity, 2.0) { name, score ->
+                          if (name == null) {
+                            listening = false
+                            status = t("குரல் பொருந்தவில்லை", "Voice did not match")
+                            speak(status)
+                          } else {
+                            status = t("கேட்கிறேன்...", "Listening...")
                         listen({ spoken ->
                             listening = false
                             status = t("நீங்கள் சொன்னது: ", "You said: ") + spoken
                             CommandEngine.execute(this@MainActivity, spoken) { speak(it) }
                         }, { listening = false; status = t("புரியவில்லை", "I did not understand") })
+                          }
+                        }
                     }, contentAlignment = Alignment.Center) {
                     Text(if (listening) "●" else "🎤", fontSize = 52.sp, color = Color.White)
                 }
@@ -286,14 +305,17 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SettingsTab(t: (String, String) -> String) {
+    private fun SettingsTab(t: (String, String) -> String, resumeTick: Int = 0) {
         var all by remember { mutableStateOf(allApps) }
         var enabled by remember { mutableStateOf(enabledApps) }
         var bg by remember { mutableStateOf(background) }
         var wake by remember { mutableStateOf(wakeName) }
         var lock by remember { mutableStateOf(voiceLock) }
-        var voices by remember { mutableStateOf(Prefs.voices(this)) }
+        var prints by remember { mutableStateOf(Prefs.voicePrints(this)) }
         var voiceName by remember { mutableStateOf("") }
+        var enrolling by remember { mutableStateOf(false) }
+        var enrollStatus by remember { mutableStateOf("") }
+        var threshold by remember { mutableStateOf(voiceThreshold) }
         val apps = remember { CommandEngine.installedApps(this) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
@@ -319,6 +341,45 @@ class MainActivity : ComponentActivity() {
                 }
             }
             item {
+                val overlayOk = remember(resumeTick) { AppLauncher.canOverlay(this@MainActivity) }
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(t("செயலிகளைத் திறக்கும் அனுமதி", "Permission to open apps"))
+                    Text(
+                        if (overlayOk)
+                            t("அனுமதி உள்ளது. பின்னணியிலிருந்து செயலிகள் திறக்கும்.",
+                              "Allowed. Apps will open from the background.")
+                        else
+                            t("பின்னணியிலிருந்து WhatsApp போன்ற செயலிகளைத் திறக்க, 'மற்ற செயலிகளின் மேல் காட்டு' அனுமதி கொடுங்கள்.",
+                              "To open apps like WhatsApp from the background, allow 'Display over other apps'."),
+                        color = TextDim, fontSize = 13.sp)
+                    Spacer(Modifier.height(10.dp))
+                    GradientButton(t("அனுமதி கொடு", "Grant permission")) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")))
+                        } catch (e: Exception) {
+                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        Spacer(Modifier.height(10.dp))
+                        GradientButton(t("முழுத்திரை அறிவிப்பு அனுமதி", "Full-screen notification permission")) {
+                            try {
+                                startActivity(Intent(
+                                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                    Uri.parse("package:$packageName")))
+                            } catch (e: Exception) {
+                                Prefs.log(this@MainActivity, "FSI settings failed: ${e.message}")
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(t("குறிப்பு: பின்னணி குரல் இயங்கும்போது அறிவிப்பு ஒலி அணைக்கப்படாது.",
+                           "Note: notification and system sounds are not muted while background voice is on."),
+                        color = TextDim, fontSize = 12.sp)
+                }
+            }
+            item {
                 GlassCard(Modifier.fillMaxWidth()) {
                     SectionTitle(t("குரல் பாதுகாப்பு", "Voice security"))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -327,28 +388,64 @@ class MainActivity : ComponentActivity() {
                         AgentSwitch(lock) { lock = it; voiceLock = it }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text(t("எழுப்பும் பெயருக்குப் பிறகு உங்கள் பதிவு சொற்றொடரைச் சொல்லுங்கள். அதுவே குரல் சாவி.",
-                           "After the wake name, say your enrolled phrase. That phrase is your voice key."),
+                    Text(t("உங்கள் குரலே சாவி. சொற்றொடர் தேவையில்லை. அமைதியான இடத்தில் 3 முறை பேசிப் பதிவு செய்யுங்கள்.",
+                           "Your voice is the key. No phrase needed. Enroll by speaking 3 times in a quiet place."),
                         color = TextDim, fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
                     AgentField(voiceName, { voiceName = it }, t("குரல் பெயர்", "Voice name"))
                     Spacer(Modifier.height(10.dp))
-                    GradientButton(t("🎤 குரலைப் பதிவு செய்", "🎤 Enroll voice")) {
-                        listen({ phrase ->
-                            val name = voiceName.ifBlank { "Voice ${voices.size + 1}" }
-                            voices = voices + "$name|$phrase"
-                            Prefs.saveVoices(this@MainActivity, voices)
-                            speak(t("குரல் பதிவு செய்யப்பட்டது", "Voice enrolled"))
-                        }, {})
+                    if (enrollStatus.isNotBlank()) {
+                        Text(enrollStatus, color = Cyan, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
                     }
-                    voices.forEach { v ->
+                    GradientButton(t("🎤 குரலைப் பதிவு செய்", "🎤 Enroll voice"), enabled = !enrolling) {
+                        enrolling = true
+                        val name = voiceName.ifBlank { "Voice ${prints.size + 1}" }
+                        Thread {
+                            val samples = mutableListOf<FloatArray>()
+                            for (i in 1..3) {
+                                runOnUiThread { enrollStatus = t("இப்போது பேசுங்கள் ($i/3)",
+                                    "Speak now ($i/3)") }
+                                val pcm = VoicePrint.record(3.0)
+                                val emb = pcm?.let { VoicePrint.embedding(it) }
+                                if (emb != null) samples.add(emb)
+                                Thread.sleep(400)
+                            }
+                            val avg = VoicePrint.average(samples)
+                            runOnUiThread {
+                                enrolling = false
+                                if (avg != null && samples.size >= 2) {
+                                    prints = prints.filter { it.first != name } + (name to avg)
+                                    Prefs.saveVoicePrints(this@MainActivity, prints)
+                                    enrollStatus = t("குரல் பதிவு செய்யப்பட்டது",
+                                        "Voice enrolled")
+                                    speak(enrollStatus)
+                                } else {
+                                    enrollStatus = t("பதிவு தோல்வி, அமைதியான இடத்தில் மீண்டும் முயற்சிக்கவும்",
+                                        "Enrollment failed, try again in a quiet place")
+                                }
+                            }
+                        }.start()
+                    }
+                    prints.forEach { (name, _) ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(v.substringBefore("|"), color = TextMain, modifier = Modifier.weight(1f))
+                            Text(name, color = TextMain, modifier = Modifier.weight(1f))
                             TextButton(onClick = {
-                                voices = voices - v; Prefs.saveVoices(this@MainActivity, voices)
+                                prints = prints.filter { it.first != name }
+                                Prefs.saveVoicePrints(this@MainActivity, prints)
                             }) { Text(t("நீக்கு", "Remove"), color = Cyan) }
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Text(t("பொருத்த உணர்திறன்: ", "Match sensitivity: ") +
+                        "${(threshold * 100).toInt()}%",
+                        color = TextMain, fontSize = 13.sp)
+                    Slider(value = threshold, onValueChange = {
+                        threshold = it; voiceThreshold = it
+                    }, valueRange = 0.5f..0.95f)
+                    Text(t("உங்கள் குரல் நிராகரிக்கப்பட்டால் குறைக்கவும்; மற்றவர் குரல் ஏற்கப்பட்டால் அதிகரிக்கவும்.",
+                           "Lower it if your voice is rejected; raise it if another voice is accepted."),
+                        color = TextDim, fontSize = 12.sp)
                 }
             }
             item {
