@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.net.Uri
@@ -104,9 +103,8 @@ object CommandEngine {
                 val text = hand?.readAllText()?.take(300) ?: ""
                 val url = "https://translate.google.com/?sl=auto&tl=" +
                     (if (c.tamil) "ta" else "en") + "&text=" + Uri.encode(text) + "&op=translate"
-                c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                r("மொழிபெயர்ப்பைத் திறந்தேன்", "Opened translation")
+                AppLauncher.launchIntent(c, Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+                    "Translate", null, "மொழிபெயர்ப்பைத் திறந்தேன்", "Opened translation", ::r)
             }
             listOf("whatsapp", "வாட்ஸ்அப்").any { it in cmd } &&
                 listOf("message", "send", "text", "அனுப்பு", "செய்தி").any { it in cmd } -> {
@@ -132,8 +130,8 @@ object CommandEngine {
                     .putExtra(AlarmClock.EXTRA_MINUTES, 0)
                     .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                try { c.startActivity(i); r("அலாரம் அமைத்தேன்", "Alarm set") }
-                catch (e: Exception) { r("அலாரம் அமைக்க முடியவில்லை", "Could not set alarm") }
+                AppLauncher.launchIntent(c, i, "Alarm", null,
+                    "அலாரம் அமைத்தேன்", "Alarm set", ::r)
             }
             listOf("search", "தேடு").any { it in cmd } -> {
                 val q = cmd.replace("search", "").replace("தேடு", "").trim()
@@ -141,10 +139,9 @@ object CommandEngine {
                         c.getSystemService(ClipboardManager::class.java)
                             .primaryClip?.getItemAt(0)?.coerceToText(c)?.toString() ?: ""
                     }
-                c.startActivity(Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://www.google.com/search?q=" + Uri.encode(q)))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                r("தேடுகிறேன்", "Searching")
+                AppLauncher.launchIntent(c, Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))),
+                    "Search", null, "தேடுகிறேன்", "Searching", ::r)
             }
             listOf("stop playing", "stop game", "விளையாடுவதை நிறுத்து").any { it in cmd } -> {
                 hand?.stopPlaying(); r("விளையாடுவதை நிறுத்தினேன்", "Stopped playing")
@@ -187,8 +184,8 @@ object CommandEngine {
             }
             listOf("game", "விளையாட்டு").any { it in cmd } &&
                 listOf("open", "திற").none { it in cmd } -> {
-                c.startActivity(Intent(c, GameActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                AppLauncher.launchIntent(c, Intent(c, GameActivity::class.java),
+                    "Game", c.packageName, "விளையாட்டைத் திறந்தேன்", "Opened the game", ::r)
             }
             listOf("swipe left", "இடது").any { it in cmd } -> hand?.swipeLeft()
             listOf("swipe right", "வலது").any { it in cmd } -> hand?.swipeRight()
@@ -257,28 +254,9 @@ object CommandEngine {
               "${app.first} is blocked. Allow it in settings")
             return true
         }
-        val pm = c.packageManager
-        val launch = pm.getLaunchIntentForPackage(app.second)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        }
-        val ok = try {
-            if (launch != null) { c.startActivity(launch); true }
-            else {
-                val main = pm.queryIntentActivities(
-                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                        .setPackage(app.second), 0).firstOrNull()
-                if (main != null) {
-                    c.startActivity(Intent(Intent.ACTION_MAIN)
-                        .addCategory(Intent.CATEGORY_LAUNCHER)
-                        .setComponent(ComponentName(app.second, main.activityInfo.name))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
-                    true
-                } else false
-            }
-        } catch (e: Exception) { Prefs.log(c, "open failed ${app.second}: ${e.message}"); false }
-        if (ok) r("${app.first} திறந்தேன்", "Opened ${app.first}")
-        else r("${app.first} திறக்க முடியவில்லை", "Could not open ${app.first}")
+        // Verified launch: speaks "Opened" only once the app is really
+        // on screen (background startActivity is BAL-blocked otherwise).
+        AppLauncher.launchApp(c, app.first, app.second, r)
         return true
     }
 
@@ -303,10 +281,9 @@ object CommandEngine {
             if (hand.pasteIntoFocused(raw.trim())) { r("எழுதினேன்", "Typed"); return }
         }
         // 4) web search for the query
-        c.startActivity(Intent(Intent.ACTION_VIEW,
-            Uri.parse("https://www.google.com/search?q=" + Uri.encode(raw.trim())))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        r("தேடுகிறேன்", "Searching for that")
+        AppLauncher.launchIntent(c, Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://www.google.com/search?q=" + Uri.encode(raw.trim()))),
+            "Search", null, "தேடுகிறேன்", "Searching for that", r)
     }
 
     private fun runPending(c: Context, pending: String, speak: (String) -> Unit) {
@@ -318,15 +295,17 @@ object CommandEngine {
                     .setPackage("com.whatsapp")
                     .putExtra(Intent.EXTRA_TEXT, parts.getOrElse(1) { "" })
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                try { c.startActivity(i); r("WhatsApp திறந்தேன், தொடர்பைத் தேர்ந்தெடுங்கள்", "Opened WhatsApp, choose the contact") }
-                catch (e: Exception) { r("WhatsApp இல்லை", "WhatsApp is not installed") }
+                AppLauncher.launchIntent(c, i, "WhatsApp", "com.whatsapp",
+                    "WhatsApp திறந்தேன், தொடர்பைத் தேர்ந்தெடுங்கள்",
+                    "Opened WhatsApp, choose the contact", ::r)
             }
             "call" -> {
                 val number = parts.getOrElse(1) { "" }
                 val i = (if (number.isBlank()) Intent(Intent.ACTION_DIAL)
                          else Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                c.startActivity(i); r("அழைப்பைத் திறந்தேன்", "Opened the dialer")
+                AppLauncher.launchIntent(c, i, "Dialer", null,
+                    "அழைப்பைத் திறந்தேன்", "Opened the dialer", ::r)
             }
         }
     }
