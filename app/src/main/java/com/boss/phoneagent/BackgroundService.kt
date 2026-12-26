@@ -30,6 +30,7 @@ class BackgroundService : Service() {
     private var tts: TextToSpeech? = null
     private val handler = Handler(Looper.getMainLooper())
     private var awaitingCommand = false
+    private var verifying = false
     private var awaitingSince = 0L
     private var commandRetries = 0
     private var running = false
@@ -61,8 +62,8 @@ class BackgroundService : Service() {
         val notif = Notification.Builder(this, "agent")
             .setContentTitle("Phone Agent")
             .setContentText(
-                if (tamil) "\"$wakeName\" என்று சொல்லுங்கள்"
-                else "Say \"$wakeName\""
+                if (tamil) "\"${wakePhrase()}\" என்று சொல்லுங்கள்"
+                else "Say \"${wakePhrase()}\""
             )
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
@@ -80,14 +81,12 @@ class BackgroundService : Service() {
                 startForeground(1, notif)
             }
         } catch (e: Exception) {
-            Prefs.log(this, "BG foreground failed: ${e.message}")
             try { startForeground(1, notif) } catch (_: Exception) {}
         }
         tts = TextToSpeech(this) { s ->
             if (s == TextToSpeech.SUCCESS) AgentVoice.apply(this, tts)
         }
         running = true
-        Prefs.log(this, "BG started, wake=$wakeName lock=$voiceLock")
         handler.postDelayed({ listen() }, 800)
     }
 
@@ -102,7 +101,6 @@ class BackgroundService : Service() {
         recognizer?.destroy()
         recognizer = null
         tts?.shutdown()
-        Prefs.log(this, "BG stopped")
         super.onDestroy()
     }
 
@@ -139,7 +137,6 @@ class BackgroundService : Service() {
             }
             muted = true
         } catch (e: Exception) {
-            Prefs.log(this, "BG mute failed: ${e.message}")
             unmuteBeeps()
             return
         }
@@ -164,12 +161,15 @@ class BackgroundService : Service() {
         }
     }
 
-    private fun mediaPlaying(): Boolean = try {
-        getSystemService(AudioManager::class.java).isMusicActive
-    } catch (_: Exception) { false }
-
     private fun norm(x: String) =
         x.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+    // The exact wake phrase is always "hey <wake name>" (unless the user
+    // already included "hey"). Nothing else can activate the agent.
+    private fun wakePhrase(): String {
+        val w = norm(wakeName).ifBlank { "agent" }
+        return if (w.startsWith("hey ") || w.startsWith("ஹே ")) w else "hey $w"
+    }
 
     // Exact word-boundary phrase match. Returns text after the phrase, or null.
     private fun afterPhrase(spokenNorm: String, phrase: String): String? {
@@ -181,108 +181,76 @@ class BackgroundService : Service() {
     }
 
     /**
-     * FINAL results only. Reel/media audio must never trigger:
-     * - exact wake name required (word boundary)
-     * - while media is playing, wake ALONE is ignored (reel speech would
-     *   otherwise fill the command window); wake+phrase or wake+command
-     *   in the same utterance is required
-     * - voice lock ON: enrolled voiceprint must match
+     * Silent wake listening. Gate order, strictly:
+     *  1) exact "hey <wake name>" in a FINAL result (partials never count)
+     *  2) voiceprint match on an immediate short capture
+     *  3) only if BOTH pass: speak "What do you want to do?" and listen
+     *     for one command.
+     * Random sound, reels and nearby speech never start voice matching,
+     * never beep/prompt, and are never logged. They are silently ignored
+     * and wake listening resumes after a pause (low duty cycle).
      */
     private fun handleFinal(spokenRaw: String, confidence: Float?): Boolean {
         val spoken = norm(spokenRaw)
         if (spoken.isBlank()) return false
-        Prefs.log(this, "BG heard: $spoken" +
-            (if (confidence != null) " (${"%.2f".format(confidence)})" else ""))
 
         if (awaitingCommand) {
-            if (System.currentTimeMillis() - awaitingSince > 10000) {
+            if (System.currentTimeMillis() - awaitingSince > 12000) {
                 awaitingCommand = false
-                Prefs.log(this, "BG command window expired, ignored: $spoken")
                 return false
             }
             awaitingCommand = false
-            if (spoken.isBlank()) { awaitingCommand = true; awaitingSince = System.currentTimeMillis(); return true }
             execute(spoken)
             return true
         }
 
-        // Wake stage: confidence gate when the recognizer reports scores.
-        if (confidence != null && confidence in 0f..1f && confidence < 0.5f) {
-            Prefs.log(this, "BG ignored low-confidence: $spoken")
-            return false
-        }
-        val rest = afterPhrase(spoken, wakeName) ?: run {
-            Prefs.log(this, "BG ignored (no wake): $spoken")
-            return false
-        }
-        Prefs.log(this, "BG wake matched: $spoken")
+        // Gate 1: exact wake phrase, confident final result only.
+        if (confidence != null && confidence in 0f..1f && confidence < 0.65f) return false
+        val rest = afterPhrase(spoken, wakePhrase())
+            ?: afterPhrase(spoken, "ஹே " + norm(wakeName).removePrefix("hey "))
+            ?: return false
 
-        if (rest.isBlank()) {
-            if (mediaPlaying()) {
-                Prefs.log(this, "BG wake alone ignored while media playing")
-                return true
-            }
-            if (voiceLock && Prefs.voicePrints(this).isEmpty()) {
-                speak(if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first")
-                return true
-            }
-            // Voiceprint check: record a short sample; only an enrolled
-            // voice proceeds. No phrase key.
-            verifyVoiceThenAwait()
+        // Exact wake phrase heard. Only now may voice matching start.
+        if (Prefs.voicePrints(this).isEmpty()) {
+            speak(if (tamil) "முதலில் உங்கள் குரலைப் பதிவு செய்யுங்கள்"
+                  else "Please enroll your voice first")
             return true
         }
-
-        // Wake + command in one utterance: verify the speaker's voiceprint
-        // with a short fresh sample, then execute the command part.
-        verifyVoiceThenExecute(rest)
+        verifyVoice(rest)
         return true
     }
 
-    private fun verifyVoiceThenAwait() {
-        if (!voiceLock) {
-            awaitingCommand = true; awaitingSince = System.currentTimeMillis()
-            commandRetries = 0; vibrate()
-            Prefs.log(this, "BG awaiting command (lock off)")
-            scheduleRestart(500)
-            return
-        }
-        if (Prefs.voicePrints(this).isEmpty()) {
-            speak(if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first")
-            return
-        }
+    /**
+     * Gate 2: voiceprint match. A short vibration (only after the exact
+     * wake phrase) cues the owner to speak the short sample. If the voice
+     * does not match, silently return to wake listening: no prompt, no
+     * command mic, no log entry.
+     */
+    private fun verifyVoice(commandAfterWake: String) {
+        verifying = true
         vibrate()
-        Prefs.log(this, "BG verifying voice, speak now")
         stopRecognizer()
-        VoicePrint.verify(this, 2.0) { name, score ->
+        VoicePrint.verify(this, 1.6, force = true) { name, score ->
+            verifying = false
             if (name != null) {
-                Prefs.log(this, "BG voice matched: $name ${"%.2f".format(score)}")
-                vibrate()
-                awaitingCommand = true; awaitingSince = System.currentTimeMillis()
-                commandRetries = 0
+                Prefs.log(this, "Wake + voice matched: $name ${"%.2f".format(score)}")
+                if (commandAfterWake.isNotBlank()) {
+                    execute(commandAfterWake)
+                    scheduleRestart(800)
+                } else {
+                    speak(if (tamil) "என்ன செய்ய வேண்டும்?"
+                          else "What do you want to do?")
+                    awaitingCommand = true
+                    awaitingSince = System.currentTimeMillis()
+                    commandRetries = 0
+                    // Wait for the prompt to finish so the recognizer does
+                    // not hear the agent's own voice.
+                    scheduleRestart(1800)
+                }
             } else {
-                Prefs.log(this, "BG voice rejected score=${"%.2f".format(score)}")
+                // Not the enrolled voice: silent ignore, longer pause.
+                scheduleRestart(3000)
             }
-            scheduleRestart(500)
-        }
-    }
-
-    private fun verifyVoiceThenExecute(cmd: String) {
-        if (!voiceLock) { execute(cmd); return }
-        if (Prefs.voicePrints(this).isEmpty()) {
-            speak(if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first")
-            return
-        }
-        vibrate()
-        Prefs.log(this, "BG verifying voice before command: $cmd")
-        stopRecognizer()
-        VoicePrint.verify(this, 2.0) { name, score ->
-            if (name != null) {
-                Prefs.log(this, "BG voice matched: $name ${"%.2f".format(score)}")
-                execute(cmd)
-            } else {
-                Prefs.log(this, "BG voice rejected score=${"%.2f".format(score)}")
-            }
-            scheduleRestart(600)
         }
     }
 
@@ -295,20 +263,19 @@ class BackgroundService : Service() {
     }
 
     private fun execute(cmd: String) {
-        Prefs.log(this, "BG command: $cmd")
+        Prefs.log(this, "Command: $cmd")
         vibrate()
         CommandEngine.execute(this, cmd) { result ->
-            Prefs.log(this, "BG result: $result")
+            Prefs.log(this, "Result: $result")
             speak(result)
         }
     }
 
     private fun listen() {
-        if (!running || listening) return
-        if (!background) { Prefs.log(this, "BG toggle off, stopping"); stopSelf(); return }
+        if (!running || listening || verifying) return
+        if (!background) { stopSelf(); return }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             unmuteBeeps()
-            Prefs.log(this, "BG recognizer unavailable")
             scheduleRestart(6000)
             return
         }
@@ -318,8 +285,13 @@ class BackgroundService : Service() {
         val commandMode = awaitingCommand
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (tamil) "ta-IN" else "en-IN")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (tamil) "ta-IN" else "en-IN")
+            // Wake phrase is "hey <name>": listen for it in English unless
+            // the name itself is Tamil script. Command mode uses the
+            // user's selected language.
+            val wakeLang = if (wakePhrase().any { it.code in 0x0B80..0x0BFF }) "ta-IN" else "en-IN"
+            val lang = if (commandMode) (if (tamil) "ta-IN" else "en-IN") else wakeLang
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
             // No partial results: partials of reel audio were triggering the mic.
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
@@ -346,7 +318,7 @@ class BackgroundService : Service() {
                 }
                 // Pause between cycles so the mic icon is not constantly on.
                 // Shorter pause only when a command is expected next.
-                scheduleRestart(if (awaitingCommand) 500 else 1200)
+                if (!verifying) scheduleRestart(if (awaitingCommand) 500 else 2500)
             }
             override fun onError(error: Int) {
                 unmuteBeeps()
@@ -358,30 +330,24 @@ class BackgroundService : Service() {
                      error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
                      error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
                     commandRetries++
-                    Prefs.log(this@BackgroundService, "BG command retry after error $error")
                     scheduleRestart(700)
                     return
                 }
                 if (awaitingCommand &&
-                    System.currentTimeMillis() - awaitingSince > 10000) {
+                    System.currentTimeMillis() - awaitingSince > 12000) {
                     awaitingCommand = false
-                    Prefs.log(this@BackgroundService, "BG command window expired")
                 }
                 val delay = when (error) {
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 3500L
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 4000L
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 1600L
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        Prefs.log(this@BackgroundService, "BG mic permission missing")
-                        10000L
-                    }
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 3000L
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> 10000L
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
                     SpeechRecognizer.ERROR_SERVER -> 6000L
-                    else -> 3000L
+                    else -> 4000L
                 }
                 val backoff = minOf(delay + errorStreak * 500L, 12000L)
-                Prefs.log(this@BackgroundService, "BG error $error, restart in ${backoff}ms")
                 scheduleRestart(backoff)
             }
             override fun onReadyForSpeech(p: Bundle?) { unmuteBeeps() }
@@ -401,7 +367,6 @@ class BackgroundService : Service() {
         } catch (e: Exception) {
             unmuteBeeps()
             listening = false
-            Prefs.log(this, "BG startListening failed: ${e.message}")
             scheduleRestart(3500)
         }
     }
