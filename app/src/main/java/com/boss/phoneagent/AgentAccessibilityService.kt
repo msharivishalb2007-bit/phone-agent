@@ -152,7 +152,20 @@ class AgentAccessibilityService : AccessibilityService() {
      */
     fun findBest(query: String, allowEditable: Boolean = false,
                  minScore: Int = 45): Element? {
-        val els = analyze().filter { it.label.isNotBlank() && (allowEditable || !it.editable) }
+        // Icon knowledge first for known icon names (Reels tab, heart,
+        // search...): matches contentDescription synonyms and, when
+        // text is absent, bottom-nav / rail / corner position.
+        val all = analyze()
+        if (!allowEditable && IconKnowledge.isIconQuery(query, foregroundPackage())) {
+            val m = resources.displayMetrics
+            val icon = IconKnowledge.resolve(query, foregroundPackage(), all,
+                m.widthPixels, m.heightPixels)
+            if (icon != null) {
+                Prefs.log(this, "Icon match '$query' -> '${icon.label}' bounds=${icon.bounds}")
+                return icon
+            }
+        }
+        val els = all.filter { it.label.isNotBlank() && (allowEditable || !it.editable) }
         return els.map { el ->
             var sc = maxOf(matchScore(el.text, query), matchScore(el.desc, query))
             if (sc > 0) {
