@@ -37,6 +37,10 @@ class BackgroundService : Service() {
     private var errorStreak = 0
     private var savedVolumes = mutableMapOf<Int, Int>()
     private var muted = false
+    // Separate handler: scheduleRestart() clears the main handler, and the
+    // volume-restore must never be cancelled by it.
+    private val muteHandler = Handler(Looper.getMainLooper())
+    private val restoreVolumes = Runnable { unmuteBeeps() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -92,6 +96,7 @@ class BackgroundService : Service() {
     override fun onDestroy() {
         running = false
         handler.removeCallbacksAndMessages(null)
+        muteHandler.removeCallbacks(restoreVolumes)
         unmuteBeeps()
         try { recognizer?.cancel() } catch (_: Exception) {}
         recognizer?.destroy()
@@ -117,8 +122,15 @@ class BackgroundService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun muteBeeps() {
-        if (muted) return
+    /**
+     * Beep suppression ONLY around recognizer start (~350ms).
+     * Volumes are saved, set to 0, then restored exactly - on a timer,
+     * onReadyForSpeech/onBeginningOfSpeech, on results/error/end, and
+     * on destroy. Notification/system sounds must never stay muted
+     * while background listening is on.
+     */
+    private fun muteBeepsBriefly() {
+        if (muted) { scheduleVolumeRestore(); return }
         try {
             val am = getSystemService(AudioManager::class.java)
             for (stream in intArrayOf(AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_SYSTEM)) {
@@ -128,16 +140,28 @@ class BackgroundService : Service() {
             muted = true
         } catch (e: Exception) {
             Prefs.log(this, "BG mute failed: ${e.message}")
+            unmuteBeeps()
+            return
         }
+        scheduleVolumeRestore()
+    }
+
+    private fun scheduleVolumeRestore() {
+        muteHandler.removeCallbacks(restoreVolumes)
+        muteHandler.postDelayed(restoreVolumes, 350)
     }
 
     private fun unmuteBeeps() {
+        muteHandler.removeCallbacks(restoreVolumes)
         if (!muted) return
         try {
             val am = getSystemService(AudioManager::class.java)
             for ((stream, vol) in savedVolumes) am.setStreamVolume(stream, vol, 0)
-        } catch (_: Exception) {}
-        muted = false
+        } catch (_: Exception) {
+        } finally {
+            savedVolumes.clear()
+            muted = false
+        }
     }
 
     private fun mediaPlaying(): Boolean = try {
@@ -162,7 +186,7 @@ class BackgroundService : Service() {
      * - while media is playing, wake ALONE is ignored (reel speech would
      *   otherwise fill the command window); wake+phrase or wake+command
      *   in the same utterance is required
-     * - voice lock ON: enrolled phrase must follow the wake name
+     * - voice lock ON: enrolled voiceprint must match
      */
     private fun handleFinal(spokenRaw: String, confidence: Float?): Boolean {
         val spoken = norm(spokenRaw)
@@ -177,12 +201,8 @@ class BackgroundService : Service() {
                 return false
             }
             awaitingCommand = false
-            val cmd = stripVoiceKey(spoken) ?: run {
-                Prefs.log(this, "BG rejected (voice key missing): $spoken")
-                return true
-            }
-            if (cmd.isBlank()) { awaitingCommand = true; awaitingSince = System.currentTimeMillis(); return true }
-            execute(cmd)
+            if (spoken.isBlank()) { awaitingCommand = true; awaitingSince = System.currentTimeMillis(); return true }
+            execute(spoken)
             return true
         }
 
@@ -202,57 +222,76 @@ class BackgroundService : Service() {
                 Prefs.log(this, "BG wake alone ignored while media playing")
                 return true
             }
-            if (voiceLock && Prefs.voiceEntries(this).isEmpty()) {
+            if (voiceLock && Prefs.voicePrints(this).isEmpty()) {
                 speak(if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first")
                 return true
             }
-            // Vibrate instead of speaking, so TTS never talks over the command.
-            awaitingCommand = true
-            awaitingSince = System.currentTimeMillis()
-            commandRetries = 0
-            vibrate()
-            Prefs.log(this, "BG awaiting command")
+            // Voiceprint check: record a short sample; only an enrolled
+            // voice proceeds. No phrase key.
+            verifyVoiceThenAwait()
             return true
         }
 
-        val cmd = stripVoiceKey(rest) ?: run {
-            // Wake heard, voice key not yet: only wait if media is not playing.
-            if (!mediaPlaying()) {
-                awaitingCommand = true
-                awaitingSince = System.currentTimeMillis()
-                commandRetries = 0
-                vibrate()
-                Prefs.log(this, "BG awaiting voice key + command")
-            } else {
-                Prefs.log(this, "BG rejected (no voice key, media playing)")
-            }
-            return true
-        }
-        if (cmd.isBlank()) {
-            if (mediaPlaying()) return true
-            awaitingCommand = true
-            awaitingSince = System.currentTimeMillis()
-            commandRetries = 0
-            vibrate()
-            return true
-        }
-        execute(cmd)
+        // Wake + command in one utterance: verify the speaker's voiceprint
+        // with a short fresh sample, then execute the command part.
+        verifyVoiceThenExecute(rest)
         return true
     }
 
-    // Returns command after enrolled phrase, rest unchanged if lock off,
-    // null if lock on and phrase missing.
-    private fun stripVoiceKey(rest: String): String? {
-        if (!voiceLock) return rest
-        val entries = Prefs.voiceEntries(this)
-        if (entries.isEmpty()) return null
-        for ((_, phrase) in entries) {
-            val p = norm(phrase)
-            if (p.isNotBlank() && (rest == p || rest.startsWith("$p "))) {
-                return rest.removePrefix(p).trim()
-            }
+    private fun verifyVoiceThenAwait() {
+        if (!voiceLock) {
+            awaitingCommand = true; awaitingSince = System.currentTimeMillis()
+            commandRetries = 0; vibrate()
+            Prefs.log(this, "BG awaiting command (lock off)")
+            scheduleRestart(500)
+            return
         }
-        return null
+        if (Prefs.voicePrints(this).isEmpty()) {
+            speak(if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first")
+            return
+        }
+        vibrate()
+        Prefs.log(this, "BG verifying voice, speak now")
+        stopRecognizer()
+        VoicePrint.verify(this, 2.0) { name, score ->
+            if (name != null) {
+                Prefs.log(this, "BG voice matched: $name ${"%.2f".format(score)}")
+                vibrate()
+                awaitingCommand = true; awaitingSince = System.currentTimeMillis()
+                commandRetries = 0
+            } else {
+                Prefs.log(this, "BG voice rejected score=${"%.2f".format(score)}")
+            }
+            scheduleRestart(500)
+        }
+    }
+
+    private fun verifyVoiceThenExecute(cmd: String) {
+        if (!voiceLock) { execute(cmd); return }
+        if (Prefs.voicePrints(this).isEmpty()) {
+            speak(if (tamil) "முதலில் குரலைப் பதிவு செய்யுங்கள்" else "Please enroll your voice first")
+            return
+        }
+        vibrate()
+        Prefs.log(this, "BG verifying voice before command: $cmd")
+        stopRecognizer()
+        VoicePrint.verify(this, 2.0) { name, score ->
+            if (name != null) {
+                Prefs.log(this, "BG voice matched: $name ${"%.2f".format(score)}")
+                execute(cmd)
+            } else {
+                Prefs.log(this, "BG voice rejected score=${"%.2f".format(score)}")
+            }
+            scheduleRestart(600)
+        }
+    }
+
+    private fun stopRecognizer() {
+        listening = false
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+        unmuteBeeps()
     }
 
     private fun execute(cmd: String) {
@@ -268,11 +307,12 @@ class BackgroundService : Service() {
         if (!running || listening) return
         if (!background) { Prefs.log(this, "BG toggle off, stopping"); stopSelf(); return }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            unmuteBeeps()
             Prefs.log(this, "BG recognizer unavailable")
             scheduleRestart(6000)
             return
         }
-        muteBeeps()
+        muteBeepsBriefly()
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = SpeechRecognizer.createSpeechRecognizer(this)
         val commandMode = awaitingCommand
@@ -294,6 +334,7 @@ class BackgroundService : Service() {
         }
         recognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
+                unmuteBeeps()
                 listening = false
                 errorStreak = 0
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -308,6 +349,7 @@ class BackgroundService : Service() {
                 scheduleRestart(if (awaitingCommand) 500 else 1200)
             }
             override fun onError(error: Int) {
+                unmuteBeeps()
                 listening = false
                 errorStreak++
                 // Retry once while awaiting a command (recognizer busy / no match).
@@ -342,11 +384,11 @@ class BackgroundService : Service() {
                 Prefs.log(this@BackgroundService, "BG error $error, restart in ${backoff}ms")
                 scheduleRestart(backoff)
             }
-            override fun onReadyForSpeech(p: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
+            override fun onReadyForSpeech(p: Bundle?) { unmuteBeeps() }
+            override fun onBeginningOfSpeech() { unmuteBeeps() }
             override fun onRmsChanged(r: Float) {}
             override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { unmuteBeeps() }
             override fun onPartialResults(p: Bundle?) {
                 // Deliberately ignored: never trigger on partials.
             }
@@ -355,7 +397,9 @@ class BackgroundService : Service() {
         try {
             listening = true
             recognizer?.startListening(intent)
+            scheduleVolumeRestore()
         } catch (e: Exception) {
+            unmuteBeeps()
             listening = false
             Prefs.log(this, "BG startListening failed: ${e.message}")
             scheduleRestart(3500)
