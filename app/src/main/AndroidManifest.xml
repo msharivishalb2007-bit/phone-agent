@@ -3,11 +3,14 @@
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FLASHLIGHT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
-        <package android:name="com.google.android.youtube" />
-        <package android:name="com.whatsapp" />
-        <package android:name="com.instagram.android" />
-        <package android:name="com.android.chrome" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
     </queries>
 
@@ -15,16 +18,14 @@
         android:label="Phone Agent"
         android:theme="@style/Theme.PhoneAgent">
 
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".GameActivity" android:exported="false" />
 
-        <!-- Agent oda kai: Accessibility Service -->
         <service
             android:name=".AgentAccessibilityService"
             android:label="Phone Agent"
@@ -38,6 +39,9 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-            <activity android:name=".GameActivity" android:exported="false" />
+        <service
+            android:name=".BackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 </manifest>
