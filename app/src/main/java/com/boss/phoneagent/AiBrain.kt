@@ -46,6 +46,43 @@ object AiBrain {
         "press", "option", "button", "chat", "contact", "app",
         "திற", "அழுத்து", "தேர்ந்தெடு", "உள்ளே", "போ", "பண்ணு", "செய்")
 
+    /**
+     * Self-test: analyze the current screen and log reasoning
+     * decisions for common targets, so failures are diagnosable from
+     * Tasks -> Command history. Returns a short summary to show/speak.
+     */
+    fun selfTest(c: Context): String {
+        val hand = AgentAccessibilityService.instance
+        if (hand == null) {
+            Prefs.log(c, "Brain self-test: accessibility OFF")
+            return if (c.tamil) "அணுகல் அமைப்பு இயங்கவில்லை"
+                   else "Accessibility is off"
+        }
+        val elements = hand.analyze()
+        val pkg = hand.foregroundPackage()
+        val m = hand.resources.displayMetrics
+        Prefs.log(c, "Brain self-test start: app=$pkg elements=${elements.size} " +
+            "nano=${nanoAvailable()} screen=${m.widthPixels}x${m.heightPixels}")
+        Prefs.log(c, "Brain self-test visible=" + elements.map { it.label }
+            .filter { it.isNotBlank() }.distinct().take(15))
+        val probes = listOf("reels", "home", "search", "profile", "like",
+            "comment", "share", "send", "video", "photo", "chats", "calls",
+            "shorts", "subscriptions", "personal notes")
+        var found = 0
+        for (q in probes) {
+            val el = hand.findBest(q)
+            if (el != null) found++
+            Prefs.log(c, "Brain self-test '$q' -> " +
+                (el?.let { "'${it.label}' bounds=${it.bounds}" } ?: "not found"))
+        }
+        val summary = if (c.tamil)
+            "சுய சோதனை முடிந்தது: ${elements.size} உறுப்புகள், $found/${probes.size} இலக்குகள் கிடைத்தன. விவரம் வரலாற்றில் உள்ளது"
+        else
+            "Self-test done: ${elements.size} elements, $found/${probes.size} targets found. Details in history"
+        Prefs.log(c, "Brain self-test end: $summary")
+        return summary
+    }
+
     private fun norm(x: String) =
         x.lowercase().replace(Regex("[^\\p{L}\\p{N} ]+"), " ")
             .replace(Regex(" +"), " ").trim()
@@ -97,6 +134,20 @@ object AiBrain {
             Prefs.log(c, "Brain observe goal='$goal' app=$appLabel " +
                 "elements=${elements.size} visible=$visible")
 
+            // Goals the local engine does best (hardware, camera modes,
+            // copy/paste, alarms...): hand over immediately, logged.
+            val localOnly = listOf("torch", "alarm", "battery", "copy", "paste",
+                "translate", "record", "photo", "camera", "video", "call",
+                "emergency", "notification", "play", "game", "டார்ச்", "அலாரம்",
+                "கேமரா", "வீடியோ", "புகைப்படம்")
+            if (stepsDone == 0 && goalIndex == 0 &&
+                localOnly.any { it in g }) {
+                Prefs.log(c, "Brain decision: local engine for '$goal'")
+                fallback(); return
+            }
+            if (g == "back" || g == "go back") { hand.goBack(); nextGoal(); return }
+            if (g == "home" || g == "go home") { hand.goHome(); nextGoal(); return }
+
             // --- Question: answer from the screen itself ---
             if (questionWords.any { g.startsWith(it) || " $it " in " $g " }) {
                 val summary = hand.screenSummary(appLabel)
@@ -131,6 +182,53 @@ object AiBrain {
             }
 
             val target = targetOf(goal)
+            Prefs.log(c, "Brain target='$target' from goal='$goal'")
+
+            // --- Chat/contact goal outside WhatsApp: open WhatsApp first ---
+            val chatLike = listOf("personal", "notes", "chat", "contact",
+                "message", "whatsapp").any { it in g }
+            if (chatLike && pkg != "com.whatsapp" &&
+                listOf("whatsapp", "personal", "notes").any { it in g } &&
+                !g.startsWith("open whatsapp") || (chatLike && pkg != "com.whatsapp" &&
+                "personal" in g)) {
+                Prefs.log(c, "Brain decision: chat goal, opening WhatsApp first")
+                stepsDone++
+                AppLauncher.launchApp(c, "WhatsApp", "com.whatsapp") { ta, en ->
+                    if (en.startsWith("Opened") || ta.contains("திறந்தேன்"))
+                        handler.postDelayed({ plan(step + 1) }, 700)
+                    else speak(if (c.tamil) ta else en)
+                }
+                return
+            }
+
+            // --- Explicit "open <app>": launch app, don't tap a row
+            //     that merely mentions the app name. ---
+            if (listOf("open", "launch", "திற", "ஓபன்").any { g.startsWith(it) }) {
+                val app = CommandEngine.installedApps(c).firstOrNull {
+                    norm(it.first).isNotBlank() && norm(it.first) in g }
+                if (app != null && app.second != pkg) {
+                    if (!Prefs.canAccess(c, app.second)) {
+                        done("${app.first} தடுக்கப்பட்டுள்ளது", "${app.first} is blocked")
+                        return
+                    }
+                    Prefs.log(c, "Brain decision: launch app ${app.first}")
+                    stepsDone++
+                    AppLauncher.launchApp(c, app.first, app.second) { ta, en ->
+                        if (en.startsWith("Opened") || ta.contains("திறந்தேன்")) {
+                            val rest = norm(goal).replace(norm(app.first), "")
+                                .replace("open", "").replace("launch", "").trim()
+                            handler.postDelayed({
+                                if (rest.length > 2) {
+                                    goals = goals.toMutableList().also {
+                                        it[goalIndex] = rest }
+                                    plan(step + 1)
+                                } else nextGoal()
+                            }, 700)
+                        } else speak(if (c.tamil) ta else en)
+                    }
+                    return
+                }
+            }
 
             // --- Target visible on screen? Tap it. ---
             if (target.isNotBlank()) {
@@ -147,7 +245,7 @@ object AiBrain {
             // --- Target is an app that is not open? Open it, re-plan. ---
             val app = CommandEngine.installedApps(c)
                 .map { it to hand.matchScore(it.first, target) }
-                .filter { it.second >= 70 }
+                .filter { it.second >= 55 }
                 .maxByOrNull { it.second }?.first
             if (app != null && app.second != pkg) {
                 if (!Prefs.canAccess(c, app.second)) {

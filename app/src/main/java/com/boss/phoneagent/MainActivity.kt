@@ -547,6 +547,17 @@ class MainActivity : ComponentActivity() {
                           "The agent truly looks at the screen, decides what to do itself, and acts step by step - not just pre-fitted commands. Everything runs on this phone: no cloud, no API key, screen data never leaves the device. Built lightweight for phone hardware limits."))
                     Text(t("நிலை: இயங்குகிறது ✓", "Status: active ✓"),
                         color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    var selfTestResult by remember { mutableStateOf("") }
+                    GradientButton(t("மூளை சுய சோதனை", "Brain self-test")) {
+                        selfTestResult = AiBrain.selfTest(this@MainActivity)
+                        speak(selfTestResult)
+                    }
+                    if (selfTestResult.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(selfTestResult, color = TextDim, fontSize = 12.sp,
+                            lineHeight = 16.sp)
+                    }
                 }
             }
             item {

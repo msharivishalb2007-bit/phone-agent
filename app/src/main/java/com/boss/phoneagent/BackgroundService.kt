@@ -290,7 +290,7 @@ class BackgroundService : Service() {
         // Safety: never let a missing callback wedge the session.
         handler.postDelayed({
             if (executing) { executing = false; if (sessionActive) scheduleRestart(500) }
-        }, 20000)
+        }, 45000) // multi-step brain plans need longer
     }
 
     private fun mediaPlaying(): Boolean = try {
