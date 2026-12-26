@@ -63,10 +63,27 @@ object Prefs {
         sp(c).edit().putString("history", h.joinToString("\n")).apply()
     }
 
-    // Enrolled voices stored as "name|phrase". Phrase is the voice key.
-    fun voiceEntries(c: Context): List<Pair<String, String>> =
-        voices(c).map { v -> v.substringBefore("|") to v.substringAfter("|", "").lowercase().trim() }
-            .filter { it.second.isNotBlank() }
+    var Context.voiceThreshold: Float
+        get() = sp(this).getFloat("voiceThreshold", 0.75f)
+        set(v) { sp(this).edit().putFloat("voiceThreshold", v).apply() }
+
+    // Enrolled voiceprints: "name|f1,f2,..." MFCC embedding. The voice
+    // itself is the key - no phrase.
+    fun voicePrints(c: Context): List<Pair<String, FloatArray>> =
+        (sp(c).getString("voicePrints", "") ?: "").lines()
+            .filter { it.isNotBlank() }.mapNotNull { line ->
+                val name = line.substringBefore("|")
+                val nums = line.substringAfter("|", "").split(",")
+                    .mapNotNull { it.toFloatOrNull() }
+                if (name.isBlank() || nums.size < 8) null
+                else name to nums.toFloatArray()
+            }
+    fun saveVoicePrints(c: Context, list: List<Pair<String, FloatArray>>) {
+        val raw = list.joinToString("\n") { (name, emb) ->
+            name.replace("|", " ") + "|" + emb.joinToString(",") { "%.5f".format(it) }
+        }
+        sp(c).edit().putString("voicePrints", raw).apply()
+    }
 
     fun canAccess(c: Context, pkg: String): Boolean {
         if (pkg == c.packageName) return true
