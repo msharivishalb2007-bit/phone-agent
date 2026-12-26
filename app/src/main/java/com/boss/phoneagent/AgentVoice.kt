@@ -21,8 +21,8 @@ object AgentVoice {
     private fun score(v: Voice): Int {
         var s = v.quality * 10
         val n = v.name.lowercase()
-        if ("female" in n || "-f-" in n || n.endsWith("-f")) s += 500
-        if ("neural" in n || "natural" in n || "wavenet" in n) s += 400
+        if ("female" in n || "-f-" in n || n.endsWith("-f")) s += 900
+        if ("neural" in n || "natural" in n || "wavenet" in n || "chirp" in n) s += 700
         if ("network" in n || v.isNetworkConnectionRequired) s += 300
         if (v.locale.country.equals("IN", true)) s += 100
         if ("male" in n && "female" !in n) s -= 400
@@ -37,8 +37,8 @@ object AgentVoice {
         val chosen = voices.firstOrNull { it.name == c.chosenVoice }
         val best = chosen ?: voices.firstOrNull()
         if (best != null) tts.voice = best
-        tts.setSpeechRate(0.95f)
-        tts.setPitch(1.05f)
+        tts.setSpeechRate(0.98f)
+        tts.setPitch(1.12f) // warm, friendly, natural
     }
 
     fun friendlyName(v: Voice): String {

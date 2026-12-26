@@ -101,6 +101,7 @@ class BackgroundService : Service() {
 
     override fun onDestroy() {
         running = false
+        OrbOverlay.hide()
         try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
         BeepSilencer.unmute()
@@ -139,6 +140,7 @@ class BackgroundService : Service() {
     private fun endSession() {
         sessionActive = false
         awaitingCommand = false
+        OrbOverlay.hide()
     }
 
     private fun isStopWord(cmd: String): Boolean =
@@ -204,6 +206,7 @@ class BackgroundService : Service() {
                 Prefs.log(this, "Wake + voice matched: $name ${"%.2f".format(score)}")
                 sessionActive = true
                 awaitingCommand = true
+                OrbOverlay.show(this) // glowing orb while session listens
                 awaitingSince = System.currentTimeMillis()
                 commandRetries = 0
                 if (commandAfterWake.isNotBlank()) {
