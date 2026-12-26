@@ -139,10 +139,10 @@ object VoicePrint {
      * voiceprints. Callback on main thread: (matchedName or null, bestScore).
      * If voice lock is off, matches immediately with score 1.
      */
-    fun verify(ctx: Context, seconds: Double = 2.0,
+    fun verify(ctx: Context, seconds: Double = 2.0, force: Boolean = false,
                callback: (String?, Float) -> Unit) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
-        if (!Prefs.run { ctx.voiceLock }) { callback("lock-off", 1f); return }
+        if (!force && !Prefs.run { ctx.voiceLock }) { callback("lock-off", 1f); return }
         val enrolled = Prefs.voicePrints(ctx)
         if (enrolled.isEmpty()) { callback(null, 0f); return }
         Thread {
@@ -157,8 +157,6 @@ object VoicePrint {
                 }
             }
             val threshold = Prefs.run { ctx.voiceThreshold }
-            Prefs.log(ctx, "Voice match: ${bestName ?: "none"} score=" +
-                "${"%.2f".format(best)} threshold=${"%.2f".format(threshold)}")
             main.post {
                 callback(if (best >= threshold) bestName else null, best)
             }
