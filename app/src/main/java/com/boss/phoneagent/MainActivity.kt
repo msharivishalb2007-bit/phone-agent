@@ -12,14 +12,24 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.boss.phoneagent.Prefs.activeSession
@@ -31,16 +41,34 @@ import com.boss.phoneagent.Prefs.voiceLock
 import com.boss.phoneagent.Prefs.wakeName
 import java.util.Locale
 
+private val BgTop = Color(0xFF0B1026)
+private val BgBottom = Color(0xFF05070F)
+private val Violet = Color(0xFF7C4DFF)
+private val Cyan = Color(0xFF00E5FF)
+private val Glass = Color(0x1FFFFFFF)
+private val GlassBorder = Color(0x33FFFFFF)
+private val TextMain = Color(0xFFF4F6FF)
+private val TextDim = Color(0xFF9AA3C7)
+private val AccentGradient = Brush.linearGradient(listOf(Violet, Cyan))
+
 class MainActivity : ComponentActivity() {
     private lateinit var tts: TextToSpeech
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        ActivityCompat.requestPermissions(this, perms.toTypedArray(), 1)
+        requestNeededPermissions()
         tts = TextToSpeech(this) { s -> if (s == TextToSpeech.SUCCESS) applyVoice() }
         setContent { AppUi() }
+    }
+
+    private fun requestNeededPermissions() {
+        val perms = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) perms.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (perms.isNotEmpty()) ActivityCompat.requestPermissions(this, perms.toTypedArray(), 1)
     }
 
     private fun applyVoice() {
@@ -83,40 +111,101 @@ class MainActivity : ComponentActivity() {
         rec.startListening(intent)
     }
 
+    // ---------- premium glass components ----------
+    @Composable
+    private fun GlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+        Column(
+            modifier.clip(RoundedCornerShape(20.dp))
+                .background(Glass)
+                .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            content = content
+        )
+    }
+
+    @Composable
+    private fun GradientButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .background(if (enabled) AccentGradient else Brush.linearGradient(listOf(Color.Gray, Color.DarkGray)))
+                .clickable(enabled = enabled) { onClick() }
+                .padding(vertical = 14.dp),
+            contentAlignment = Alignment.Center
+        ) { Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+    }
+
+    @Composable
+    private fun AgentSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White, checkedTrackColor = Violet,
+                uncheckedThumbColor = TextDim, uncheckedTrackColor = Color(0xFF232946),
+                uncheckedBorderColor = GlassBorder))
+    }
+
+    @Composable
+    private fun AgentField(value: String, onChange: (String) -> Unit, label: String) {
+        OutlinedTextField(value, onChange, label = { Text(label, color = TextDim) },
+            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+                focusedBorderColor = Cyan, unfocusedBorderColor = GlassBorder,
+                cursorColor = Cyan, focusedContainerColor = Glass, unfocusedContainerColor = Glass))
+    }
+
+    @Composable
+    private fun SectionTitle(text: String) {
+        Text(text, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        Spacer(Modifier.height(8.dp))
+    }
+
     @Composable
     private fun AppUi() {
         var tab by remember { mutableIntStateOf(0) }
         var isTamil by remember { mutableStateOf(tamil) }
         fun t(ta: String, en: String) = if (isTamil) ta else en
-        MaterialTheme {
-            Scaffold(bottomBar = {
-                NavigationBar {
-                    listOf(t("முகப்பு","Home"), t("அமைப்புகள்","Settings"),
-                           t("அமர்வுகள்","Sessions"), t("பணிகள்","Tasks"))
-                        .forEachIndexed { i, label ->
+        val darkScheme = darkColorScheme(
+            primary = Violet, secondary = Cyan, background = BgBottom,
+            surface = Color(0xFF11162E), onBackground = TextMain, onSurface = TextMain)
+        MaterialTheme(colorScheme = darkScheme) {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(BgTop, BgBottom)))) {
+                Scaffold(containerColor = Color.Transparent, bottomBar = {
+                    NavigationBar(containerColor = Color(0xE611162E)) {
+                        val labels = listOf(t("முகப்பு","Home"), t("அமர்வுகள்","Sessions"),
+                            t("அமைப்புகள்","Settings"), t("பணிகள்","Tasks"))
+                        val icons = listOf("⌂", "◉", "⚙", "✓")
+                        labels.forEachIndexed { i, label ->
                             NavigationBarItem(selected = tab == i, onClick = { tab = i },
-                                icon = { Text(listOf("🏠","⚙","◉","✓")[i]) },
-                                label = { Text(label) })
+                                icon = { Text(icons[i], fontSize = 20.sp,
+                                    color = if (tab == i) Cyan else TextDim) },
+                                label = { Text(label, color = if (tab == i) TextMain else TextDim) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = Color(0x337C4DFF)))
                         }
-                }
-            }) { pad ->
-                Column(Modifier.fillMaxSize().padding(pad).padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Phone Agent", style = MaterialTheme.typography.headlineMedium,
-                            modifier = Modifier.weight(1f))
-                        Text("English")
-                        Switch(checked = isTamil, onCheckedChange = {
-                            isTamil = it; tamil = it; applyVoice()
-                            speak(if (it) "தமிழ் தேர்ந்தெடுக்கப்பட்டது" else "English selected")
-                        })
-                        Text("தமிழ்")
                     }
-                    Spacer(Modifier.height(12.dp))
-                    when (tab) {
-                        0 -> HomeTab(::t)
-                        1 -> SettingsTab(::t)
-                        2 -> SessionsTab(::t)
-                        else -> TasksTab(::t)
+                }) { pad ->
+                    Column(Modifier.fillMaxSize().padding(pad).padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Phone Agent", color = TextMain,
+                                    fontWeight = FontWeight.ExtraBold, fontSize = 26.sp)
+                                Text(t("உங்கள் குரல் உதவியாளர்", "Your voice assistant"),
+                                    color = TextDim, fontSize = 13.sp)
+                            }
+                            Text("English", color = TextDim, fontSize = 13.sp)
+                            AgentSwitch(isTamil) {
+                                isTamil = it; tamil = it; applyVoice()
+                                speak(if (it) "தமிழ் தேர்ந்தெடுக்கப்பட்டது" else "English selected")
+                            }
+                            Text("தமிழ்", color = TextMain, fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        when (tab) {
+                            0 -> HomeTab(::t)
+                            1 -> SessionsTab(::t)
+                            2 -> SettingsTab(::t)
+                            else -> TasksTab(::t)
+                        }
                     }
                 }
             }
@@ -128,31 +217,49 @@ class MainActivity : ComponentActivity() {
         var status by remember { mutableStateOf(t("மைக் அழுத்திப் பேசுங்கள்", "Tap the mic and speak")) }
         var listening by remember { mutableStateOf(false) }
         var typed by remember { mutableStateOf("") }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(status); Spacer(Modifier.height(16.dp))
-            Button(onClick = {
-                listening = true; status = t("கேட்கிறேன்...", "Listening...")
-                listen({ spoken ->
-                    listening = false
-                    status = t("நீங்கள் சொன்னது: ", "You said: ") + spoken
-                    CommandEngine.execute(this@MainActivity, spoken) { speak(it) }
-                }, { listening = false; status = t("புரியவில்லை", "I did not understand") })
-            }, enabled = !listening) { Text(t("🎤 பேசுங்கள்", "🎤 Speak")) }
-            Spacer(Modifier.height(16.dp))
-            OutlinedTextField(typed, { typed = it },
-                label = { Text(t("கட்டளை எழுதுங்கள்", "Type a command")) },
-                modifier = Modifier.fillMaxWidth())
-            Button(onClick = {
-                if (typed.isNotBlank()) CommandEngine.execute(this@MainActivity, typed) { speak(it) }
-            }) { Text(t("செய்", "Do it")) }
-            Spacer(Modifier.height(16.dp))
-            OutlinedButton(onClick = {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }) { Text(t("அணுகல் அமைப்புகளைத் திற", "Open accessibility settings")) }
-            Spacer(Modifier.height(12.dp))
-            Text(t("எந்தச் செயலியிலும்: \"caption முழுவதும் நகலெடு\", \"திரையைப் படி\", \"Beach Buggy திற\", \"விளையாடு\"",
-                   "In any app: \"copy full caption\", \"read screen\", \"open Beach Buggy\", \"play\""),
-                style = MaterialTheme.typography.bodySmall)
+        LazyColumn(horizontalAlignment = Alignment.CenterHorizontally) {
+            item {
+                Spacer(Modifier.height(10.dp))
+                // glowing gradient mic orb
+                Box(Modifier.size(150.dp).clip(CircleShape)
+                    .background(AccentGradient)
+                    .border(2.dp, GlassBorder, CircleShape)
+                    .clickable(enabled = !listening) {
+                        listening = true; status = t("கேட்கிறேன்...", "Listening...")
+                        listen({ spoken ->
+                            listening = false
+                            status = t("நீங்கள் சொன்னது: ", "You said: ") + spoken
+                            CommandEngine.execute(this@MainActivity, spoken) { speak(it) }
+                        }, { listening = false; status = t("புரியவில்லை", "I did not understand") })
+                    }, contentAlignment = Alignment.Center) {
+                    Text(if (listening) "●" else "🎤", fontSize = 52.sp, color = Color.White)
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(status, color = TextMain, fontSize = 16.sp)
+                Spacer(Modifier.height(20.dp))
+                GlassCard(Modifier.fillMaxWidth()) {
+                    AgentField(typed, { typed = it }, t("கட்டளை எழுதுங்கள்", "Type a command"))
+                    Spacer(Modifier.height(10.dp))
+                    GradientButton(t("செய்", "Do it")) {
+                        if (typed.isNotBlank()) CommandEngine.execute(this@MainActivity, typed) { speak(it) }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text(t("அணுகல் அமைப்பு", "Accessibility"), color = TextMain,
+                        fontWeight = FontWeight.Bold)
+                    Text(t("எல்லாச் செயலிகளிலும் பணி செய்ய இதை இயக்குங்கள்",
+                           "Turn this on so tasks work in every app"), color = TextDim, fontSize = 13.sp)
+                    Spacer(Modifier.height(10.dp))
+                    GradientButton(t("அணுகல் அமைப்புகளைத் திற", "Open accessibility settings")) {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(t("எந்தச் செயலியிலும்: \"caption முழுவதும் நகலெடு\", \"திரையைப் படி\", \"Beach Buggy திற\", \"விளையாடு\"",
+                       "In any app: \"copy full caption\", \"read screen\", \"open Beach Buggy\", \"play\""),
+                    color = TextDim, fontSize = 13.sp)
+            }
         }
     }
 
@@ -166,61 +273,82 @@ class MainActivity : ComponentActivity() {
         var voices by remember { mutableStateOf(Prefs.voices(this)) }
         var voiceName by remember { mutableStateOf("") }
         val apps = remember { CommandEngine.installedApps(this) }
-        LazyColumn {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                Text(t("செயலி அணுகல்", "App Access"), style = MaterialTheme.typography.titleLarge)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("எல்லாச் செயலிகளும்", "All apps"), Modifier.weight(1f))
-                    Switch(all, { all = it; allApps = it })
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(t("பின்னணி முறை", "Background mode"))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(t("பின்னணியில் இயங்கு", "Run in background"), color = TextMain)
+                            Text(t("எழுப்பும் பெயரைச் சொல்லி எங்கிருந்தும் பயன்படுத்துங்கள்",
+                                   "Say the wake name to use it from anywhere"),
+                                color = TextDim, fontSize = 12.sp)
+                        }
+                        AgentSwitch(bg) { on ->
+                            if (on) requestNeededPermissions()
+                            bg = on; background = on
+                            val i = Intent(this@MainActivity, BackgroundService::class.java)
+                            if (on) ContextCompat.startForegroundService(this@MainActivity, i)
+                            else stopService(i)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    AgentField(wake, { wake = it; wakeName = it }, t("எழுப்பும் பெயர்", "Wake name"))
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(t("குரல் பாதுகாப்பு", "Voice security"))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(t("பதிவு செய்த குரல் மட்டும்", "Enrolled voices only"),
+                            color = TextMain, modifier = Modifier.weight(1f))
+                        AgentSwitch(lock) { lock = it; voiceLock = it }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    AgentField(voiceName, { voiceName = it }, t("குரல் பெயர்", "Voice name"))
+                    Spacer(Modifier.height(10.dp))
+                    GradientButton(t("🎤 குரலைப் பதிவு செய்", "🎤 Enroll voice")) {
+                        listen({ phrase ->
+                            val name = voiceName.ifBlank { "Voice ${voices.size + 1}" }
+                            voices = voices + "$name|$phrase"
+                            Prefs.saveVoices(this@MainActivity, voices)
+                            speak(t("குரல் பதிவு செய்யப்பட்டது", "Voice enrolled"))
+                        }, {})
+                    }
+                    voices.forEach { v ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(v.substringBefore("|"), color = TextMain, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                voices = voices - v; Prefs.saveVoices(this@MainActivity, voices)
+                            }) { Text(t("நீக்கு", "Remove"), color = Cyan) }
+                        }
+                    }
+                }
+            }
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(t("செயலி அணுகல்", "App Access"))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(t("எல்லாச் செயலிகளும்", "All apps"), color = TextMain,
+                            modifier = Modifier.weight(1f))
+                        AgentSwitch(all) { all = it; allApps = it }
+                    }
                 }
             }
             items(apps) { (label, pkg) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, Modifier.weight(1f))
-                    Switch(checked = all || pkg in enabled, enabled = !all, onCheckedChange = { on ->
-                        enabled = if (on) enabled + pkg else enabled - pkg
-                        enabledApps = enabled
-                    })
-                }
-            }
-            item {
-                Spacer(Modifier.height(20.dp))
-                Text(t("பின்னணி முறை", "Background mode"), style = MaterialTheme.typography.titleLarge)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("பின்னணியில் இயங்கு", "Run in background"), Modifier.weight(1f))
-                    Switch(bg, { on ->
-                        bg = on; background = on
-                        val i = Intent(this@MainActivity, BackgroundService::class.java)
-                        if (on) ContextCompat.startForegroundService(this@MainActivity, i)
-                        else stopService(i)
-                    })
-                }
-                OutlinedTextField(wake, { wake = it; wakeName = it },
-                    label = { Text(t("எழுப்பும் பெயர்", "Wake name")) },
-                    modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(20.dp))
-                Text(t("குரல் பாதுகாப்பு", "Voice security"), style = MaterialTheme.typography.titleLarge)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("பதிவு செய்த குரல் மட்டும்", "Enrolled voices only"), Modifier.weight(1f))
-                    Switch(lock, { lock = it; voiceLock = it })
-                }
-                OutlinedTextField(voiceName, { voiceName = it },
-                    label = { Text(t("குரல் பெயர்", "Voice name")) },
-                    modifier = Modifier.fillMaxWidth())
-                Button(onClick = {
-                    listen({ phrase ->
-                        val name = voiceName.ifBlank { "Voice ${voices.size + 1}" }
-                        voices = voices + "$name|$phrase"
-                        Prefs.saveVoices(this@MainActivity, voices)
-                        speak(t("குரல் பதிவு செய்யப்பட்டது", "Voice enrolled"))
-                    }, {})
-                }) { Text(t("🎤 குரலைப் பதிவு செய்", "🎤 Enroll voice")) }
-                voices.forEach { v ->
+                GlassCard(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(v.substringBefore("|"), Modifier.weight(1f))
-                        TextButton(onClick = {
-                            voices = voices - v; Prefs.saveVoices(this@MainActivity, voices)
-                        }) { Text(t("நீக்கு", "Remove")) }
+                        Box(Modifier.size(38.dp).clip(CircleShape).background(AccentGradient),
+                            contentAlignment = Alignment.Center) {
+                            Text(label.take(1).uppercase(), color = Color.White,
+                                fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text(label, color = TextMain, modifier = Modifier.weight(1f))
+                        AgentSwitch(checked = all || pkg in enabled, enabled = !all) { on ->
+                            enabled = if (on) enabled + pkg else enabled - pkg
+                            enabledApps = enabled
+                        }
                     }
                 }
             }
@@ -235,46 +363,55 @@ class MainActivity : ComponentActivity() {
         var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
         var active by remember { mutableStateOf(activeSession) }
         val apps = remember { CommandEngine.installedApps(this) }
-        LazyColumn {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                Text(t("புதிய அமர்வு", "New session"), style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(title, { title = it },
-                    label = { Text(t("தலைப்பு (எ.கா. Study Mode)", "Title (e.g. Study Mode)")) },
-                    modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(wake, { wake = it },
-                    label = { Text(t("எழுப்பும் சொற்றொடர்", "Wake phrase")) },
-                    modifier = Modifier.fillMaxWidth())
-                Text(t("அனுமதிக்கப்பட்ட செயலிகளைத் தேர்ந்தெடுங்கள்", "Pick allowed apps"))
+                GlassCard(Modifier.fillMaxWidth()) {
+                    SectionTitle(t("புதிய அமர்வு", "New session"))
+                    AgentField(title, { title = it },
+                        t("தலைப்பு (எ.கா. Study Mode)", "Title (e.g. Study Mode)"))
+                    Spacer(Modifier.height(10.dp))
+                    AgentField(wake, { wake = it }, t("எழுப்பும் சொற்றொடர்", "Wake phrase"))
+                    Spacer(Modifier.height(8.dp))
+                    Text(t("அனுமதிக்கப்பட்ட செயலிகளைத் தேர்ந்தெடுங்கள்", "Pick allowed apps"),
+                        color = TextDim, fontSize = 13.sp)
+                }
             }
             items(apps) { (label, pkg) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, Modifier.weight(1f))
-                    Checkbox(pkg in picked, { on -> picked = if (on) picked + pkg else picked - pkg })
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, color = TextMain, modifier = Modifier.weight(1f))
+                        Checkbox(pkg in picked, { on -> picked = if (on) picked + pkg else picked - pkg },
+                            colors = CheckboxDefaults.colors(checkedColor = Violet,
+                                uncheckedColor = TextDim, checkmarkColor = Color.White))
+                    }
                 }
             }
             item {
-                Button(onClick = {
+                GradientButton(t("அமர்வை உருவாக்கு", "Create session")) {
                     if (title.isNotBlank()) {
                         sessions = sessions + Session(title.trim(),
                             wake.ifBlank { "enable ${title.trim()}" }, picked)
                         Prefs.saveSessions(this@MainActivity, sessions)
                         title = ""; wake = ""; picked = emptySet()
                     }
-                }) { Text(t("அமர்வை உருவாக்கு", "Create session")) }
-                Spacer(Modifier.height(20.dp))
-                Text(t("உங்கள் அமர்வுகள்", "Your sessions"), style = MaterialTheme.typography.titleLarge)
+                }
+                Spacer(Modifier.height(16.dp))
+                SectionTitle(t("உங்கள் அமர்வுகள்", "Your sessions"))
             }
             items(sessions) { s ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(s.title); Text(s.wake, style = MaterialTheme.typography.bodySmall)
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.title, color = TextMain, fontWeight = FontWeight.Bold)
+                            Text(s.wake, color = TextDim, fontSize = 12.sp)
+                        }
+                        AgentSwitch(active.equals(s.title, true)) { on ->
+                            active = if (on) s.title else ""; activeSession = active
+                        }
+                        TextButton(onClick = {
+                            sessions = sessions - s; Prefs.saveSessions(this@MainActivity, sessions)
+                        }) { Text(t("நீக்கு", "Delete"), color = Cyan) }
                     }
-                    Switch(active.equals(s.title, true), { on ->
-                        active = if (on) s.title else ""; activeSession = active
-                    })
-                    TextButton(onClick = {
-                        sessions = sessions - s; Prefs.saveSessions(this@MainActivity, sessions)
-                    }) { Text(t("நீக்கு", "Delete")) }
                 }
             }
         }
@@ -283,26 +420,36 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun TasksTab(t: (String, String) -> String) {
         val tasks = listOf(
-            t("திரையைப் படித்து விளக்கு", "Read screen and explain") to "read screen",
-            t("முழு உரையையும் நகலெடு", "Copy full text") to "copy full",
-            t("நகலை ஒட்டு", "Paste copied text") to "paste",
-            t("அறிவிப்புகளைப் படி", "Read notifications") to "notification",
-            t("பேட்டரி நிலை", "Battery level") to "battery",
-            t("மொழிபெயர்", "Translate screen") to "translate",
-            t("விளையாடு (மனிதனைப் போல)", "Play game (human-like)") to "play",
-            t("விளையாடுவதை நிறுத்து", "Stop playing") to "stop playing",
-            t("அவசர அழைப்பு", "Emergency call") to "emergency"
+            "📖" to (t("திரையைப் படித்து விளக்கு", "Read screen and explain") to "read screen"),
+            "📋" to (t("முழு உரையையும் நகலெடு", "Copy full text") to "copy full"),
+            "📌" to (t("நகலை ஒட்டு", "Paste copied text") to "paste"),
+            "🔔" to (t("அறிவிப்புகளைப் படி", "Read notifications") to "notification"),
+            "🔋" to (t("பேட்டரி நிலை", "Battery level") to "battery"),
+            "🌐" to (t("மொழிபெயர்", "Translate screen") to "translate"),
+            "🎮" to (t("விளையாடு (மனிதனைப் போல)", "Play game (human-like)") to "play"),
+            "⏹" to (t("விளையாடுவதை நிறுத்து", "Stop playing") to "stop playing"),
+            "🆘" to (t("அவசர அழைப்பு", "Emergency call") to "emergency")
         )
-        LazyColumn {
-            items(tasks) { (label, cmd) ->
-                Button(onClick = { CommandEngine.execute(this@MainActivity, cmd) { speak(it) } },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Text(label) }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(tasks) { (icon, pair) ->
+                val (label, cmd) = pair
+                GlassCard(Modifier.fillMaxWidth().clickable {
+                    CommandEngine.execute(this@MainActivity, cmd) { speak(it) }
+                }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(icon, fontSize = 22.sp)
+                        Spacer(Modifier.width(14.dp))
+                        Text(label, color = TextMain, fontSize = 16.sp)
+                    }
+                }
             }
             item {
-                Spacer(Modifier.height(16.dp))
-                Text(t("கட்டளை வரலாறு", "Command history"), style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(8.dp))
+                SectionTitle(t("கட்டளை வரலாறு", "Command history"))
             }
-            items(Prefs.history(this@MainActivity)) { h -> Text(h, style = MaterialTheme.typography.bodySmall) }
+            items(Prefs.history(this@MainActivity)) { h ->
+                Text(h, color = TextDim, fontSize = 12.sp)
+            }
         }
     }
 }
