@@ -324,8 +324,8 @@ class MainActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(t("பின்னணியில் இயங்கு", "Run in background"), color = TextMain)
-                            Text(t("அமைதியாகக் கேட்கும். \"Hey\" + எழுப்பும் பெயரை உங்கள் குரலில் சொன்னால் மட்டுமே மைக் இயங்கும்; மற்ற ஒலிகள் புறக்கணிக்கப்படும்.",
-                                   "Listens silently. The mic activates only when YOUR voice says \"Hey\" + the wake name; all other sounds are ignored."),
+                            Text(t("அமைதியாகக் கேட்கும். \"Hey\" + பெயரை ஒருமுறை உங்கள் குரலில் சொல்லுங்கள்; பின் திரை அணையும் வரை அல்லது நிறுத்து என்று சொல்லும் வரை கட்டளைகள் தொடரலாம். மற்ற ஒலிகள் புறக்கணிக்கப்படும்.",
+                                   "Listens silently. Say \"Hey\" + wake name once in your voice; then keep giving commands until the screen turns off or you say stop. All other sounds are ignored."),
                                 color = TextDim, fontSize = 12.sp)
                         }
                         AgentSwitch(bg) { on ->
