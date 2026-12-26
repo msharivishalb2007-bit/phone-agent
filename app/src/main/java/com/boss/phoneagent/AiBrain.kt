@@ -114,6 +114,7 @@ object AiBrain {
         fun done(msgTa: String, msgEn: String) =
             speak(if (c.tamil) msgTa else msgEn)
 
+        lateinit var plan: (Int) -> Unit
         fun nextGoal() {
             goalIndex++
             if (goalIndex >= goals.size) {
@@ -121,8 +122,8 @@ object AiBrain {
             } else handler.postDelayed({ plan(0) }, 700)
         }
 
-        fun plan(step: Int) {
-            if (step >= MAX_STEPS) { nextGoal(); return }
+        plan = plan@{ step ->
+            if (step >= MAX_STEPS) { nextGoal(); return@plan }
             val goal = goals[goalIndex]
             val g = norm(goal)
             val elements = hand.analyze()
@@ -143,17 +144,17 @@ object AiBrain {
             if (stepsDone == 0 && goalIndex == 0 &&
                 localOnly.any { it in g }) {
                 Prefs.log(c, "Brain decision: local engine for '$goal'")
-                fallback(); return
+                fallback(); return@plan
             }
-            if (g == "back" || g == "go back") { hand.goBack(); nextGoal(); return }
-            if (g == "home" || g == "go home") { hand.goHome(); nextGoal(); return }
+            if (g == "back" || g == "go back") { hand.goBack(); nextGoal(); return@plan }
+            if (g == "home" || g == "go home") { hand.goHome(); nextGoal(); return@plan }
 
             // --- Question: answer from the screen itself ---
             if (questionWords.any { g.startsWith(it) || " $it " in " $g " }) {
                 val summary = hand.screenSummary(appLabel)
                 Prefs.log(c, "Brain decision: answer from screen")
                 speak(if (c.tamil) "திரையில்: $summary" else "On screen: $summary")
-                return
+                return@plan
             }
 
             // --- Send/message goal: contact + text ---
@@ -165,7 +166,7 @@ object AiBrain {
                 CommandEngine.whatsappSendPublic(c, contact, msg) { ta, en ->
                     speak(if (c.tamil) ta else en)
                 }
-                return
+                return@plan
             }
 
             // --- Type goal ---
@@ -177,7 +178,7 @@ object AiBrain {
                     Prefs.log(c, "Brain decision: type into '${field.label}'")
                     hand.setTextOn(field, text); stepsDone++
                     handler.postDelayed({ nextGoal() }, 600)
-                    return
+                    return@plan
                 }
             }
 
@@ -198,7 +199,7 @@ object AiBrain {
                         handler.postDelayed({ plan(step + 1) }, 700)
                     else speak(if (c.tamil) ta else en)
                 }
-                return
+                return@plan
             }
 
             // --- Explicit "open <app>": launch app, don't tap a row
@@ -209,7 +210,7 @@ object AiBrain {
                 if (app != null && app.second != pkg) {
                     if (!Prefs.canAccess(c, app.second)) {
                         done("${app.first} தடுக்கப்பட்டுள்ளது", "${app.first} is blocked")
-                        return
+                        return@plan
                     }
                     Prefs.log(c, "Brain decision: launch app ${app.first}")
                     stepsDone++
@@ -226,7 +227,7 @@ object AiBrain {
                             }, 700)
                         } else speak(if (c.tamil) ta else en)
                     }
-                    return
+                    return@plan
                 }
             }
 
@@ -238,7 +239,7 @@ object AiBrain {
                         "score=${hand.matchScore(el.label, target)}")
                     hand.tapElement(el); stepsDone++
                     handler.postDelayed({ nextGoal() }, 1000)
-                    return
+                    return@plan
                 }
             }
 
@@ -250,7 +251,7 @@ object AiBrain {
             if (app != null && app.second != pkg) {
                 if (!Prefs.canAccess(c, app.second)) {
                     done("${app.first} தடுக்கப்பட்டுள்ளது", "${app.first} is blocked")
-                    return
+                    return@plan
                 }
                 Prefs.log(c, "Brain decision: open app ${app.first}, then re-plan")
                 stepsDone++
@@ -264,7 +265,7 @@ object AiBrain {
                         }, 700)
                     } else speak(if (c.tamil) ta else en)
                 }
-                return
+                return@plan
             }
 
             // --- Target may be below the fold: scroll-search. ---
@@ -282,7 +283,7 @@ object AiBrain {
                         done("$target கிடைக்கவில்லை", "Could not find $target")
                     }
                 }
-                return
+                return@plan
             }
 
             // --- Nothing decided: local engine (only if untouched) ---
