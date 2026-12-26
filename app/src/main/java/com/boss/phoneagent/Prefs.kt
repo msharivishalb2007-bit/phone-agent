@@ -30,6 +30,9 @@ object Prefs {
     var Context.activeSession: String
         get() = sp(this).getString("activeSession", "") ?: ""
         set(v) { sp(this).edit().putString("activeSession", v).apply() }
+    var Context.chosenVoice: String
+        get() = sp(this).getString("chosenVoice", "") ?: ""
+        set(v) { sp(this).edit().putString("chosenVoice", v).apply() }
     var Context.pendingAction: String
         get() = sp(this).getString("pending", "") ?: ""
         set(v) { sp(this).edit().putString("pending", v).apply() }
