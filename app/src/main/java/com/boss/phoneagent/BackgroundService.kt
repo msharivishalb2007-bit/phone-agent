@@ -5,10 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,6 +28,7 @@ import android.speech.tts.TextToSpeech
 import com.boss.phoneagent.Prefs.background
 import com.boss.phoneagent.Prefs.tamil
 import com.boss.phoneagent.Prefs.voiceLock
+import com.boss.phoneagent.Prefs.voiceThreshold
 import com.boss.phoneagent.Prefs.wakeName
 
 class BackgroundService : Service() {
@@ -31,6 +37,16 @@ class BackgroundService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var awaitingCommand = false
     private var verifying = false
+    // Continuous session: after ONE wake+voice match, keep listening for
+    // commands until screen off or "stop"/"sleep". No repeated hey.
+    private var sessionActive = false
+    @Volatile private var capturing = false
+    private val captureBuf = mutableListOf<Short>()
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            if (i?.action == Intent.ACTION_SCREEN_OFF) endSession()
+        }
+    }
     private var awaitingSince = 0L
     private var commandRetries = 0
     private var running = false
@@ -87,6 +103,7 @@ class BackgroundService : Service() {
             if (s == TextToSpeech.SUCCESS) AgentVoice.apply(this, tts)
         }
         running = true
+        try { registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF)) } catch (_: Exception) {}
         handler.postDelayed({ listen() }, 800)
     }
 
@@ -94,6 +111,7 @@ class BackgroundService : Service() {
 
     override fun onDestroy() {
         running = false
+        try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
         muteHandler.removeCallbacks(restoreVolumes)
         unmuteBeeps()
@@ -180,6 +198,66 @@ class BackgroundService : Service() {
         return spokenNorm.substring(m.range.last + 1).trim()
     }
 
+    private fun endSession() {
+        sessionActive = false
+        awaitingCommand = false
+        capturing = false
+    }
+
+    private fun isStopWord(cmd: String): Boolean =
+        cmd in setOf("stop", "sleep", "bye", "niruthu", "நிறுத்து", "தூங்கு", "போதும்")
+
+    /**
+     * Lightweight per-command voice check: while the recognizer listens
+     * for a session command, also capture raw audio (best effort; some
+     * phones block concurrent capture, then the already-verified session
+     * is trusted). Non-owner voice is silently ignored.
+     */
+    private fun startCapture() {
+        if (capturing) return
+        capturing = true
+        synchronized(captureBuf) { captureBuf.clear() }
+        Thread {
+            var rec: AudioRecord? = null
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(16000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                if (minBuf > 0) {
+                    rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        16000, AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 16000))
+                    if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                        rec.startRecording()
+                        val chunk = ShortArray(1600)
+                        while (capturing) {
+                            val n = rec.read(chunk, 0, chunk.size)
+                            if (n > 0) synchronized(captureBuf) {
+                                for (i in 0 until n) captureBuf.add(chunk[i])
+                                // Keep last ~4 seconds only.
+                                while (captureBuf.size > 64000) captureBuf.removeAt(0)
+                            } else break
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { rec?.stop() } catch (_: Exception) {}
+                try { rec?.release() } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
+    private fun capturedVoiceMatches(): Boolean {
+        val prints = Prefs.voicePrints(this)
+        if (prints.isEmpty()) return true
+        val pcm = synchronized(captureBuf) { captureBuf.toShortArray() }
+        if (pcm.size < 8000) return true // capture unavailable: trust session
+        val emb = VoicePrint.embedding(pcm) ?: return true
+        val best = prints.maxOf { VoicePrint.cosine(emb, it.second) }
+        val threshold = voiceThreshold - 0.08f
+        return best >= threshold
+    }
+
     /**
      * Silent wake listening. Gate order, strictly:
      *  1) exact "hey <wake name>" in a FINAL result (partials never count)
@@ -195,11 +273,14 @@ class BackgroundService : Service() {
         if (spoken.isBlank()) return false
 
         if (awaitingCommand) {
-            if (System.currentTimeMillis() - awaitingSince > 12000) {
-                awaitingCommand = false
-                return false
+            // Continuous session: no timeout, no repeated hey, no prompt.
+            // Ends only on screen off or stop/sleep.
+            if (isStopWord(spoken)) {
+                endSession()
+                speak(if (tamil) "சரி" else "Okay")
+                return true
             }
-            awaitingCommand = false
+            if (!capturedVoiceMatches()) return true // not owner: silent
             execute(spoken)
             return true
         }
@@ -234,15 +315,16 @@ class BackgroundService : Service() {
             verifying = false
             if (name != null) {
                 Prefs.log(this, "Wake + voice matched: $name ${"%.2f".format(score)}")
+                sessionActive = true
+                awaitingCommand = true
+                awaitingSince = System.currentTimeMillis()
+                commandRetries = 0
                 if (commandAfterWake.isNotBlank()) {
                     execute(commandAfterWake)
-                    scheduleRestart(800)
+                    scheduleRestart(1500)
                 } else {
                     speak(if (tamil) "என்ன செய்ய வேண்டும்?"
                           else "What do you want to do?")
-                    awaitingCommand = true
-                    awaitingSince = System.currentTimeMillis()
-                    commandRetries = 0
                     // Wait for the prompt to finish so the recognizer does
                     // not hear the agent's own voice.
                     scheduleRestart(1800)
@@ -279,6 +361,7 @@ class BackgroundService : Service() {
             scheduleRestart(6000)
             return
         }
+        if (awaitingCommand && sessionActive) startCapture() else capturing = false
         muteBeepsBriefly()
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = SpeechRecognizer.createSpeechRecognizer(this)
@@ -318,9 +401,11 @@ class BackgroundService : Service() {
                 }
                 // Pause between cycles so the mic icon is not constantly on.
                 // Shorter pause only when a command is expected next.
-                if (!verifying) scheduleRestart(if (awaitingCommand) 500 else 2500)
+                capturing = false
+                if (!verifying) scheduleRestart(if (awaitingCommand) 900 else 2500)
             }
             override fun onError(error: Int) {
+                capturing = false
                 unmuteBeeps()
                 listening = false
                 errorStreak++
@@ -333,7 +418,7 @@ class BackgroundService : Service() {
                     scheduleRestart(700)
                     return
                 }
-                if (awaitingCommand &&
+                if (awaitingCommand && !sessionActive &&
                     System.currentTimeMillis() - awaitingSince > 12000) {
                     awaitingCommand = false
                 }
