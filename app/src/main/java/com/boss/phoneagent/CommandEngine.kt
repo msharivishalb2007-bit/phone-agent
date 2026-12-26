@@ -1,0 +1,219 @@
+package com.boss.phoneagent
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.provider.AlarmClock
+import com.boss.phoneagent.Prefs.activeSession
+import com.boss.phoneagent.Prefs.pendingAction
+import com.boss.phoneagent.Prefs.tamil
+
+object CommandEngine {
+    private var torchOn = false
+
+    fun installedApps(c: Context): List<Pair<String, String>> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return c.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+            .map { it.loadLabel(c.packageManager).toString() to it.activityInfo.packageName }
+            .distinctBy { it.second }.sortedBy { it.first.lowercase() }
+    }
+
+    fun execute(c: Context, raw: String, speak: (String) -> Unit) {
+        val cmd = raw.lowercase().trim()
+        fun r(ta: String, en: String) = speak(if (c.tamil) ta else en)
+        Prefs.log(c, raw)
+        val hand = AgentAccessibilityService.instance
+
+        // pending confirmation (send / call / emergency)
+        if (c.pendingAction.isNotBlank()) {
+            val pending = c.pendingAction
+            c.pendingAction = ""
+            if (listOf("yes", "confirm", "ok", "send", "ஆமாம்", "சரி", "அனுப்பு").any { it in cmd }) {
+                runPending(c, pending, speak); return
+            } else { r("ரத்து செய்தேன்", "Cancelled"); return }
+        }
+
+        when {
+            // sessions
+            Prefs.sessions(c).any { s ->
+                (s.title.lowercase() in cmd || s.wake.lowercase() in cmd) &&
+                listOf("enable", "start", "on", "இயக்கு", "தொடங்கு").any { it in cmd }
+            } -> {
+                val s = Prefs.sessions(c).first { it.title.lowercase() in cmd || it.wake.lowercase() in cmd }
+                c.activeSession = s.title
+                r("${s.title} இயக்கப்பட்டது", "${s.title} enabled")
+            }
+            listOf("disable", "stop session", "நிறுத்து").any { it in cmd } && c.activeSession.isNotBlank() &&
+                listOf("mode", "session", "முறை").any { it in cmd } -> {
+                c.activeSession = ""; r("அமர்வு நிறுத்தப்பட்டது", "Session disabled")
+            }
+            // copy tasks anywhere
+            listOf("copy", "நகலெடு", "காப்பி").any { it in cmd } -> {
+                if (hand == null) { needAccess(::r); return }
+                val text = when {
+                    listOf("caption", "full", "all", "முழு").any { it in cmd } -> hand.longestText()
+                    else -> {
+                        val q = cmd.replace("copy", "").replace("நகலெடு", "")
+                            .replace("only", "").replace("this", "").replace("text", "").trim()
+                        if (q.isBlank()) hand.longestText() else (hand.findTextContaining(q) ?: "")
+                    }
+                }
+                if (text.isBlank()) r("உரை கிடைக்கவில்லை", "No text found")
+                else {
+                    val cm = c.getSystemService(ClipboardManager::class.java)
+                    cm.setPrimaryClip(ClipData.newPlainText("Phone Agent", text))
+                    r("நகலெடுத்து சேமித்தேன்", "Copied and saved to clipboard")
+                }
+            }
+            listOf("paste", "ஒட்டு").any { it in cmd } -> {
+                val cm = c.getSystemService(ClipboardManager::class.java)
+                val text = cm.primaryClip?.getItemAt(0)?.coerceToText(c)?.toString() ?: ""
+                if (text.isBlank()) r("நகல் பலகை காலியாக உள்ளது", "Clipboard is empty")
+                else if (hand?.pasteIntoFocused(text) == true) r("ஒட்டினேன்", "Pasted")
+                else needAccess(::r)
+            }
+            listOf("read screen", "read this", "explain", "படி", "விளக்கு").any { it in cmd } -> {
+                val text = hand?.readAllText()?.take(600) ?: ""
+                if (text.isBlank()) needAccess(::r)
+                else speak(if (c.tamil) "திரையில் உள்ளது: $text" else "On screen: $text")
+            }
+            listOf("notification", "அறிவிப்பு").any { it in cmd } -> {
+                val n = AgentAccessibilityService.lastNotification
+                if (n.isBlank()) r("புதிய அறிவிப்பு இல்லை", "No new notifications") else speak(n)
+            }
+            listOf("battery", "பேட்டரி").any { it in cmd } -> {
+                val bm = c.getSystemService(BatteryManager::class.java)
+                val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                r("பேட்டரி $level சதவீதம்", "Battery is $level percent")
+            }
+            listOf("translate", "மொழிபெயர்").any { it in cmd } -> {
+                val text = hand?.readAllText()?.take(300) ?: ""
+                val url = "https://translate.google.com/?sl=auto&tl=" +
+                    (if (c.tamil) "ta" else "en") + "&text=" + Uri.encode(text) + "&op=translate"
+                c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                r("மொழிபெயர்ப்பைத் திறந்தேன்", "Opened translation")
+            }
+            listOf("whatsapp", "வாட்ஸ்அப்").any { it in cmd } &&
+                listOf("message", "send", "text", "அனுப்பு", "செய்தி").any { it in cmd } -> {
+                val msg = raw.substringAfter(":", "").ifBlank { raw }
+                c.pendingAction = "whatsapp|$msg"
+                r("WhatsApp செய்தி அனுப்பவா? ஆமாம் என்று சொல்லுங்கள்",
+                  "Send this WhatsApp message? Say yes to confirm")
+            }
+            listOf("emergency", "அவசரம்").any { it in cmd } -> {
+                c.pendingAction = "call|112"
+                r("அவசர அழைப்பு செய்யவா? ஆமாம் என்று சொல்லுங்கள்",
+                  "Make emergency call? Say yes to confirm")
+            }
+            listOf("call", "அழை").any { it in cmd } -> {
+                val number = cmd.filter { it.isDigit() || it == '+' }
+                c.pendingAction = "call|$number"
+                r("அழைக்கவா? ஆமாம் என்று சொல்லுங்கள்", "Call now? Say yes to confirm")
+            }
+            listOf("alarm", "அலாரம்").any { it in cmd } -> {
+                val hour = Regex("(\\d{1,2})").find(cmd)?.value?.toIntOrNull() ?: 7
+                val i = Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                    .putExtra(AlarmClock.EXTRA_MINUTES, 0)
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try { c.startActivity(i); r("அலாரம் அமைத்தேன்", "Alarm set") }
+                catch (e: Exception) { r("அலாரம் அமைக்க முடியவில்லை", "Could not set alarm") }
+            }
+            listOf("search", "தேடு").any { it in cmd } -> {
+                val q = cmd.replace("search", "").replace("தேடு", "").trim()
+                    .ifBlank {
+                        c.getSystemService(ClipboardManager::class.java)
+                            .primaryClip?.getItemAt(0)?.coerceToText(c)?.toString() ?: ""
+                    }
+                c.startActivity(Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://www.google.com/search?q=" + Uri.encode(q)))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                r("தேடுகிறேன்", "Searching")
+            }
+            listOf("stop playing", "stop game", "விளையாடுவதை நிறுத்து").any { it in cmd } -> {
+                hand?.stopPlaying(); r("விளையாடுவதை நிறுத்தினேன்", "Stopped playing")
+            }
+            listOf("play", "விளையாடு").any { it in cmd } -> {
+                if (hand == null) needAccess(::r)
+                else { hand.startPlaying(); r("மனிதனைப் போல விளையாடுகிறேன்", "Playing like a human") }
+            }
+            listOf("select", "tap", "click", "தேர்ந்தெடு", "அழுத்து").any { it in cmd } -> {
+                val q = cmd.replace("select", "").replace("tap", "").replace("click", "")
+                    .replace("தேர்ந்தெடு", "").trim()
+                if (hand?.findAndTap(q) == true) r("தேர்ந்தெடுத்தேன்", "Selected")
+                else r("அது திரையில் இல்லை", "That is not on screen")
+            }
+            listOf("next", "scroll", "adutha", "அடுத்த").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else hand.scrollDown()
+            }
+            listOf("previous", "முந்தைய").any { it in cmd } -> hand?.scrollUp()
+            listOf("like", "லைக்").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else hand.doubleTapCenter()
+            }
+            listOf("back", "பின்னாடி").any { it in cmd } -> hand?.goBack()
+            listOf("home", "வீடு").any { it in cmd } -> hand?.goHome()
+            listOf("torch", "டார்ச்", "light", "விளக்கு").any { it in cmd } -> {
+                val cm = c.getSystemService(CameraManager::class.java)
+                val id = cm.cameraIdList.firstOrNull()
+                if (id != null) {
+                    torchOn = !torchOn; cm.setTorchMode(id, torchOn)
+                    if (torchOn) r("டார்ச் இயக்கினேன்", "Torch on") else r("டார்ச் அணைத்தேன்", "Torch off")
+                }
+            }
+            listOf("game", "விளையாட்டு").any { it in cmd } &&
+                listOf("open", "திற").none { it in cmd } -> {
+                c.startActivity(Intent(c, GameActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            else -> openNamedApp(c, cmd, ::r)
+        }
+    }
+
+    private fun needAccess(r: (String, String) -> Unit) =
+        r("முதலில் அணுகல் அமைப்பை இயக்குங்கள்", "Please turn on accessibility first")
+
+    private fun openNamedApp(c: Context, cmd: String, r: (String, String) -> Unit) {
+        val q = cmd.replace("open", "").replace("திற", "").replace("launch", "").trim()
+        if (q.isBlank()) { r("இந்தக் கட்டளையை இன்னும் கற்றுக்கொள்ளவில்லை", "I have not learned this command yet"); return }
+        val app = installedApps(c).firstOrNull { it.first.lowercase().contains(q) }
+            ?: installedApps(c).firstOrNull { q.split(" ").any { w -> w.length > 2 && it.first.lowercase().contains(w) } }
+        if (app == null) { r("அந்தச் செயலி கிடைக்கவில்லை", "That app was not found"); return }
+        if (!Prefs.canAccess(c, app.second)) {
+            r("இந்தச் செயலிக்கு அனுமதி இல்லை", "This app is not allowed in settings"); return
+        }
+        val launch = c.packageManager.getLaunchIntentForPackage(app.second)
+        if (launch != null) {
+            c.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            r("${app.first} திறந்தேன்", "Opening ${app.first}")
+        } else r("திறக்க முடியவில்லை", "Could not open it")
+    }
+
+    private fun runPending(c: Context, pending: String, speak: (String) -> Unit) {
+        fun r(ta: String, en: String) = speak(if (c.tamil) ta else en)
+        val parts = pending.split("|", limit = 2)
+        when (parts[0]) {
+            "whatsapp" -> {
+                val i = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .setPackage("com.whatsapp")
+                    .putExtra(Intent.EXTRA_TEXT, parts.getOrElse(1) { "" })
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try { c.startActivity(i); r("WhatsApp திறந்தேன், தொடர்பைத் தேர்ந்தெடுங்கள்", "Opened WhatsApp, choose the contact") }
+                catch (e: Exception) { r("WhatsApp இல்லை", "WhatsApp is not installed") }
+            }
+            "call" -> {
+                val number = parts.getOrElse(1) { "" }
+                val i = Intent(Intent.ACTION_DIAL,
+                    if (number.isBlank()) null else Uri.parse("tel:$number"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                c.startActivity(i); r("அழைப்பைத் திறந்தேன்", "Opened the dialer")
+            }
+        }
+    }
+}
