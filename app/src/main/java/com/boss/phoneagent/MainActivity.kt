@@ -77,17 +77,48 @@ class MainActivity : ComponentActivity() {
         if (::tts.isInitialized) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
     }
     private fun listen(onResult: (String) -> Unit, onError: () -> Unit) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) {
+            requestNeededPermissions()
+            speak(if (tamil) "மைக் அனுமதி கொடுங்கள்" else "Please allow microphone permission")
+            Prefs.log(this, "In-app mic permission missing")
+            onError(); return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            speak(if (tamil) "குரல் அறிதல் இல்லை" else "Speech recognition is not available")
+            Prefs.log(this, "In-app recognizer unavailable")
+            onError(); return
+        }
         val rec = SpeechRecognizer.createSpeechRecognizer(this)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (tamil) "ta-IN" else "en-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (tamil) "ta-IN" else "en-IN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
         }
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onResults(r: Bundle?) {
                 val s = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (s != null) onResult(s) else onError(); rec.destroy()
+                Prefs.log(this@MainActivity, "In-app heard: $s")
+                if (!s.isNullOrBlank()) onResult(s) else onError(); rec.destroy()
             }
-            override fun onError(e: Int) { onError(); rec.destroy() }
+            override fun onError(e: Int) {
+                Prefs.log(this@MainActivity, "In-app mic error $e")
+                val msg = when (e) {
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        if (tamil) "மைக் அனுமதி இல்லை" else "Microphone permission missing"
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    SpeechRecognizer.ERROR_SERVER ->
+                        if (tamil) "இணையம் இல்லை" else "No internet for voice recognition"
+                    else -> if (tamil) "புரியவில்லை" else "I did not understand"
+                }
+                speak(msg)
+                onError(); rec.destroy()
+            }
             override fun onReadyForSpeech(p: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(r: Float) {}
@@ -96,7 +127,10 @@ class MainActivity : ComponentActivity() {
             override fun onPartialResults(p: Bundle?) {}
             override fun onEvent(e: Int, p: Bundle?) {}
         })
-        rec.startListening(intent)
+        try { rec.startListening(intent) } catch (e: Exception) {
+            Prefs.log(this, "In-app startListening failed: ${e.message}")
+            onError()
+        }
     }
 
     // ---------- premium glass components ----------
