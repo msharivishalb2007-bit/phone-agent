@@ -60,6 +60,11 @@ object Prefs {
         sp(c).edit().putString("history", h.joinToString("\n")).apply()
     }
 
+    // Enrolled voices stored as "name|phrase". Phrase is the voice key.
+    fun voiceEntries(c: Context): List<Pair<String, String>> =
+        voices(c).map { v -> v.substringBefore("|") to v.substringAfter("|", "").lowercase().trim() }
+            .filter { it.second.isNotBlank() }
+
     fun canAccess(c: Context, pkg: String): Boolean {
         if (pkg == c.packageName) return true
         val active = c.activeSession
