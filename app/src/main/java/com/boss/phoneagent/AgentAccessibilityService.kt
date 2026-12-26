@@ -53,7 +53,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun doubleTapCenter() {
         val m = resources.displayMetrics
         tap(m.widthPixels / 2f, m.heightPixels / 2f)
-        handler.postDelayed({ tap(m.widthPixels / 2f, m.heightPixels / 2f) }, 150)
+        handler.postDelayed(Runnable { tap(m.widthPixels / 2f, m.heightPixels / 2f) }, 150)
     }
     fun goBack() = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome() = performGlobalAction(GLOBAL_ACTION_HOME)
@@ -111,7 +111,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val field = allNodes().firstOrNull { it.isEditable } ?: return false
         val r = Rect(); field.getBoundsInScreen(r)
         tap(r.centerX().toFloat(), r.centerY().toFloat())
-        handler.postDelayed({
+        handler.postDelayed(Runnable {
             val args = Bundle()
             args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
