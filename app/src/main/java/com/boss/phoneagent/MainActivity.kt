@@ -305,6 +305,10 @@ class MainActivity : ComponentActivity() {
                         AgentSwitch(lock) { lock = it; voiceLock = it }
                     }
                     Spacer(Modifier.height(10.dp))
+                    Text(t("எழுப்பும் பெயருக்குப் பிறகு உங்கள் பதிவு சொற்றொடரைச் சொல்லுங்கள். அதுவே குரல் சாவி.",
+                           "After the wake name, say your enrolled phrase. That phrase is your voice key."),
+                        color = TextDim, fontSize = 12.sp)
+                    Spacer(Modifier.height(10.dp))
                     AgentField(voiceName, { voiceName = it }, t("குரல் பெயர்", "Voice name"))
                     Spacer(Modifier.height(10.dp))
                     GradientButton(t("🎤 குரலைப் பதிவு செய்", "🎤 Enroll voice")) {
