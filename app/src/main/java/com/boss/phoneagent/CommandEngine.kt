@@ -9,6 +9,8 @@ import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.provider.AlarmClock
+import android.provider.Settings
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import com.boss.phoneagent.Prefs.activeSession
@@ -49,9 +51,17 @@ object CommandEngine {
         val instant = listOf("scroll", "next", "like", "back", "home", "torch",
             "battery", "stop", "previous", "go home", "go back", "adutha",
             "அடுத்த", "பின்னாடி", "டார்ச்", "நிறுத்து")
-            .any { cmd == it || cmd.startsWith("$it ") }
+            .any { cmd == it || cmd.startsWith("$it ") } ||
+            // System / shade / play / on-screen select: local NOW,
+            // next-second perform, never brain delay or Google search.
+            listOf("wifi","wi-fi","bluetooth","notification","quick settings",
+                "airplane","hotspot","mobile data","do not disturb","rotation",
+                "volume","brightness","recents","split screen","screenshot",
+                "lock screen","play","select","tap","click","long press",
+                "swipe","zoom","pinch","drag","வைஃபை","புளூடூத்","அறிவிப்பு",
+                "விளையாடு","தேர்ந்தெடு","அழுத்து").any { it in cmd }
         val nowMs = System.currentTimeMillis()
-        if (cmd.isNotBlank() && cmd == lastCmdNorm && nowMs - lastCmdAt < 1200) {
+        if (cmd.isNotBlank() && cmd == lastCmdNorm && nowMs - lastCmdAt < 800) {
             Prefs.log(c, "Duplicate command ignored: $raw"); speakIn(""); return
         }
         if (!instant && c.pendingAction.isBlank() && AiBrain.available() &&
@@ -150,10 +160,47 @@ object CommandEngine {
                     speak(if (c.tamil) "திரையில்: $summary" else "On screen: $summary")
                 }
             }
+            listOf("notification", "அறிவிப்பு", "shade", "top bar", "மேல் பட்டை").any { it in cmd } &&
+                listOf("read", "what", "படி", "என்ன").none { it in cmd } -> {
+                if (hand == null) needAccess(::r) else notificationFlow(c, cmd, ::r)
+            }
             listOf("notification", "அறிவிப்பு").any { it in cmd } -> {
                 val n = AgentAccessibilityService.lastNotification
                 if (n.isBlank()) r("புதிய அறிவிப்பு இல்லை", "No new notifications") else speak(n)
             }
+            // Quick settings tiles: wifi/bluetooth/etc on/off
+            tileTarget(cmd) != null -> {
+                if (hand == null) needAccess(::r) else quickTileFlow(c, cmd, ::r)
+            }
+            listOf("quick settings", "top bar", "pull down", "bar ilu", "மேலே இழு").any { it in cmd } -> {
+                if (hand == null) needAccess(::r)
+                else { hand.openQuickSettings(); r("விரைவு அமைப்புகள் திறந்தேன்", "Opened quick settings") }
+            }
+            listOf("volume up", "sound up", "சத்தம் அதிகம்").any { it in cmd } -> volumeFlow(c, 1, ::r)
+            listOf("volume down", "sound down", "சத்தம் குறை").any { it in cmd } -> volumeFlow(c, -1, ::r)
+            listOf("mute", "silent", "அமைதி").any { it in cmd } -> volumeFlow(c, 0, ::r)
+            listOf("brightness", "பிரகாசம்").any { it in cmd } -> brightnessFlow(c, cmd, ::r)
+            listOf("recents", "recent apps", "சமீபத்திய").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else { hand.openRecents(); r("சமீபத்திய செயலிகள்", "Recent apps") }
+            }
+            listOf("split screen", "பிரித்த திரை").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else { hand.splitScreen(); r("பிரித்த திரை", "Split screen") }
+            }
+            listOf("screenshot", "திரை படம்").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else { hand.screenshot(); r("திரை படம் எடுத்தேன்", "Screenshot taken") }
+            }
+            listOf("lock screen", "lock phone", "பூட்டு").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else { hand.lockScreen(); r("பூட்டினேன்", "Locked") }
+            }
+            listOf("long press", "நீண்ட அழுத்து").any { it in cmd } -> {
+                val q = extractTarget(cmd.replace("long press","").replace("நீண்ட அழுத்து",""))
+                val el = hand?.findBest(q)
+                if (el == null) r("$q கிடைக்கவில்லை", "Could not find $q")
+                else { hand!!.longPress(el.bounds.centerX().toFloat(), el.bounds.centerY().toFloat())
+                       r("நீண்ட அழுத்தினேன்", "Long pressed ${el.label}") }
+            }
+            listOf("zoom in", "pinch out", "பெரிதாக்கு").any { it in cmd } -> { hand?.pinch(true); r("பெரிதாக்கினேன்", "Zoomed in") }
+            listOf("zoom out", "pinch in", "சிறிதாக்கு").any { it in cmd } -> { hand?.pinch(false); r("சிறிதாக்கினேன்", "Zoomed out") }
             listOf("battery", "பேட்டரி").any { it in cmd } -> {
                 val bm = c.getSystemService(BatteryManager::class.java)
                 val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -215,22 +262,25 @@ object CommandEngine {
                 AppLauncher.launchIntent(c, i, "Alarm", null,
                     "அலாரம் அமைத்தேன்", "Alarm set", ::r)
             }
-            listOf("search", "தேடு").any { it in cmd } -> {
-                val q = cmd.replace("search", "").replace("தேடு", "").trim()
-                    .ifBlank {
-                        c.getSystemService(ClipboardManager::class.java)
-                            .primaryClip?.getItemAt(0)?.coerceToText(c)?.toString() ?: ""
-                    }
+            listOf("google search", "search on google", "web search", "search the web").any { it in cmd } -> {
+                val q = cmd.replace("google search","").replace("search on google","")
+                    .replace("web search","").replace("search the web","").trim()
                 AppLauncher.launchIntent(c, Intent(Intent.ACTION_VIEW,
                     Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))),
                     "Search", null, "தேடுகிறேன்", "Searching", ::r)
             }
+            listOf("search", "தேடு").any { it in cmd } -> {
+                // In-app search ONLY: tap this app's search icon/field.
+                // Never jump to Google for an on-screen task (bug).
+                val el = hand?.findBest("search", allowEditable = true, minScore = 55)
+                if (el != null) { hand!!.tapElement(el); r("தேடலைத் திறந்தேன்", "Opened search") }
+                else r("இந்தச் செயலியில் தேடல் இல்லை", "No search in this app")
+            }
             listOf("stop playing", "stop game", "விளையாடுவதை நிறுத்து").any { it in cmd } -> {
                 hand?.stopPlaying(); r("விளையாடுவதை நிறுத்தினேன்", "Stopped playing")
             }
-            listOf("play", "விளையாடு").any { it in cmd } -> {
-                if (hand == null) needAccess(::r)
-                else { hand.startPlaying(); r("மனிதனைப் போல விளையாடுகிறேன்", "Playing like a human") }
+            listOf("play", "விளையாடு", "veladu", "vilayadu").any { it in cmd } -> {
+                if (hand == null) needAccess(::r) else playFlow(c, cmd, ::r)
             }
             listOf("select", "tap", "click", "go into", "go to", "enter",
                    "தேர்ந்தெடு", "அழுத்து", "உள்ளே போ", "ulla po").any { it in cmd } -> {
@@ -241,7 +291,7 @@ object CommandEngine {
             }
             listOf("next", "scroll", "adutha", "அடுத்த", "கீழே").any { it in cmd } -> {
                 if (hand == null) needAccess(::r)
-                else if (nowMs - lastActionAt < 700) speakIn("") // cooldown
+                else if (nowMs - lastActionAt < 350) speakIn("") // cooldown
                 else { lastActionAt = nowMs; hand.scrollDown(); r("அடுத்தது", "Next") }
             }
             listOf("previous", "முந்தைய").any { it in cmd } -> {
@@ -271,8 +321,11 @@ object CommandEngine {
                 AppLauncher.launchIntent(c, Intent(c, GameActivity::class.java),
                     "Game", c.packageName, "விளையாட்டைத் திறந்தேன்", "Opened the game", ::r)
             }
-            listOf("swipe left", "இடது").any { it in cmd } -> hand?.swipeLeft()
-            listOf("swipe right", "வலது").any { it in cmd } -> hand?.swipeRight()
+            listOf("swipe left", "இடது").any { it in cmd } -> { hand?.swipeLeft(); r("இடது", "Swiped left") }
+            listOf("swipe right", "வலது").any { it in cmd } -> { hand?.swipeRight(); r("வலது", "Swiped right") }
+            listOf("swipe up").any { it in cmd } -> { hand?.scrollDown(); r("மேலே", "Swiped up") }
+            listOf("swipe down").any { it in cmd } -> { hand?.scrollUp(); r("கீழே", "Swiped down") }
+            listOf("double tap").any { it in cmd } -> { hand?.doubleTapCenter(); r("இரட்டை அழுத்து", "Double tapped") }
             listOf("type ", "write ", "எழுது").any { cmd.startsWith(it) } -> {
                 val text = raw.substringAfter(" ", "").trim()
                 if (text.isNotBlank() && hand?.pasteIntoFocused(text) == true)
@@ -380,7 +433,7 @@ object CommandEngine {
         // 2) tap on-screen element only on a strong analyzed match.
         // Weak word matches tapped random things (glitch reports).
         if (hand != null) {
-            val el = hand.findBest(cmd, minScore = 70)
+            val el = hand.findBest(extractTarget(cmd).ifBlank { cmd }, minScore = 55)
             if (el != null) {
                 Prefs.log(c, "Fallback tap '${el.label}' for '$cmd'")
                 hand.tapElement(el)
@@ -391,10 +444,15 @@ object CommandEngine {
         if (hand != null && hand.hasEditableField()) {
             if (hand.pasteIntoFocused(raw.trim())) { r("எழுதினேன்", "Typed"); return }
         }
-        // 4) web search for the query
-        AppLauncher.launchIntent(c, Intent(Intent.ACTION_VIEW,
-            Uri.parse("https://www.google.com/search?q=" + Uri.encode(raw.trim()))),
-            "Search", null, "தேடுகிறேன்", "Searching for that", r)
+        // 4) NEVER Google search for an on-screen/unknown command
+        // (reported bug). Say what IS on screen instead.
+        if (hand != null) {
+            val visible = hand.analyze().filter { it.label.isNotBlank() && it.clickable }
+                .map { it.label }.distinct().take(6)
+            Prefs.log(c, "Fallback no match '$cmd' visible=$visible")
+            r("திரையில் கிடைக்கவில்லை. உள்ளவை: ${visible.joinToString(", ")}",
+              "Not found on screen. I can see: ${visible.joinToString(", ")}")
+        } else needAccess(r)
     }
 
 
@@ -444,22 +502,24 @@ object CommandEngine {
     private fun tapTarget(c: Context, q: String, r: (String, String) -> Unit) {
         val hand = AgentAccessibilityService.instance
         if (hand == null) { needAccess(r); return }
-        hand.tapByCandidates(contactCandidates(q), maxScrolls = 4) { ok, label ->
-            if (ok) { r("$label திறந்தேன்", "Opened $label"); return@tapByCandidates }
-            // Last resort: search field.
-            val field = hand.findEditable(listOf("search", "தேடு"))
-            if (field == null) {
-                r("$q திரையில் கிடைக்கவில்லை", "Could not find $q on screen")
-                return@tapByCandidates
+        val before = hand.screenSignature()
+        hand.tapByCandidates(contactCandidates(q), maxScrolls = 3) { ok, label ->
+            if (ok) {
+                // Verify screen changed; retry once fresh if not.
+                handler.postDelayed({
+                    if (hand.screenSignature() == before) {
+                        Prefs.log(c, "Tap '$label' no screen change, retry fresh")
+                        val el = hand.findBest(q)
+                        if (el != null) hand.tapElement(el)
+                    }
+                }, 450)
+                r("$label திறந்தேன்", "Opened $label"); return@tapByCandidates
             }
-            Prefs.log(c, "Search-bar last resort for '$q'")
-            hand.setTextOn(field, q)
-            handler.postDelayed({
-                hand.tapByCandidates(contactCandidates(q), maxScrolls = 2) { ok2, label2 ->
-                    if (ok2) r("$label2 திறந்தேன்", "Opened $label2")
-                    else r("$q கிடைக்கவில்லை", "Could not find $q")
-                }
-            }, 1200)
+            // No search-bar / Google fallback for select commands.
+            val visible = hand.analyze().filter { it.label.isNotBlank() && it.clickable }
+                .map { it.label }.distinct().take(6)
+            r("$q திரையில் கிடைக்கவில்லை. உள்ளவை: ${visible.joinToString(", ")}",
+              "Could not find $q on screen. I can see: ${visible.joinToString(", ")}")
         }
     }
 
@@ -488,13 +548,13 @@ object CommandEngine {
                     hand.setTextOn(field, contact)
                     handler.postDelayed({
                         hand.tapByCandidates(contactCandidates(contact), maxScrolls = 2) { ok2, _ ->
-                            if (ok2) handler.postDelayed({ typeAndSend(c, msg, r) }, 1000)
+                            if (ok2) handler.postDelayed({ typeAndSend(c, msg, r) }, 550)
                             else r("$contact கிடைக்கவில்லை", "Could not find $contact")
                         }
                     }, 1200)
                 } else {
                     Prefs.log(c, "WhatsApp chat opened: $label")
-                    handler.postDelayed({ typeAndSend(c, msg, r) }, 1000)
+                    handler.postDelayed({ typeAndSend(c, msg, r) }, 550)
                 }
             }
         }
@@ -519,7 +579,7 @@ object CommandEngine {
                 hand.tapElement(send)
                 r("செய்தி அனுப்பினேன்", "Message sent")
             } else r("அனுப்பு பொத்தான் கிடைக்கவில்லை", "Send button not found")
-        }, 700)
+        }, 350)
     }
 
     private fun cameraFlow(c: Context, video: Boolean, r: (String, String) -> Unit) {
@@ -566,6 +626,190 @@ object CommandEngine {
                 else r(ta, en)
             }
         }
+    }
+
+
+    // ---------- Quick settings / shade / system ----------
+    private fun tileTarget(cmd: String): String? {
+        val tiles = listOf("wifi","wi-fi","bluetooth","airplane","aeroplane",
+            "hotspot","mobile data","do not disturb","dnd","rotation",
+            "auto rotate","flashlight","வைஃபை","புளூடூத்","விமான")
+        return tiles.firstOrNull { it in cmd }
+    }
+    private fun tileQuery(tile: String): String = when (tile) {
+        "wifi","wi-fi","வைஃபை" -> "wifi"
+        "புளூடூத்" -> "bluetooth"
+        "விமான" -> "airplane"
+        "dnd" -> "do not disturb"
+        "auto rotate" -> "rotation"
+        else -> tile
+    }
+    private fun wantOn(cmd: String): Boolean? = when {
+        listOf("off","disable","turn off","அணை","ஆஃப்").any { it in cmd } -> false
+        listOf("on","enable","turn on","இயக்கு","ஆன்","போடு").any { it in cmd } -> true
+        else -> null // toggle
+    }
+    private fun quickTileFlow(c: Context, cmd: String, r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        val tile = tileQuery(tileTarget(cmd) ?: return)
+        val want = wantOn(cmd)
+        Prefs.log(c, "Quick tile '$tile' want=$want")
+        hand.openQuickSettings()
+        handler.postDelayed({
+            fun attempt(n: Int) {
+                val el = hand.findBest(tile, minScore = 50)
+                    ?: hand.analyze().firstOrNull {
+                        hand.expandSynonyms(tile).any { q ->
+                            hand.matchScore(it.label, q) >= 50 } }
+                if (el == null) {
+                    if (n < 1) { hand.openQuickSettings()
+                        handler.postDelayed({ attempt(n + 1) }, 700); return }
+                    // Fallback: system settings panel for wifi etc.
+                    Prefs.log(c, "Tile '$tile' not in shade, settings panel fallback")
+                    val intent = when (tile) {
+                        "wifi" -> Intent(Settings.Panel.ACTION_WIFI)
+                        "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                        "mobile data" -> Intent(Settings.ACTION_DATA_ROAMING_SETTINGS)
+                        "hotspot" -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                        else -> Intent(Settings.ACTION_SETTINGS)
+                    }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    AppLauncher.launchIntent(c, intent, tile, null,
+                        "$tile அமைப்பைத் திறந்தேன்", "Opened $tile settings", r)
+                    // Tap the switch in the panel once it shows.
+                    handler.postDelayed({
+                        val sw = hand.analyze().firstOrNull { it.checkable }
+                            ?: hand.findBest(tile, minScore = 50)
+                        if (sw != null && (want == null || sw.checked != want)) {
+                            hand.tapElement(sw)
+                            Prefs.log(c, "Panel switch tap '${sw.label}' checked=${sw.checked}")
+                        }
+                    }, 900)
+                    return
+                }
+                Prefs.log(c, "Tile found '${el.label}' checked=${el.checked} bounds=${el.bounds}")
+                if (want != null && el.checkable && el.checked == want) {
+                    hand.dismissShade()
+                    r("$tile ஏற்கனவே ${if (want) "இயங்குகிறது" else "அணைந்துள்ளது"}",
+                      "$tile is already ${if (want) "on" else "off"}")
+                    return
+                }
+                hand.tapElement(el)
+                handler.postDelayed({
+                    val after = hand.findBest(tile, minScore = 50)
+                    Prefs.log(c, "Tile after tap checked=${after?.checked} label='${after?.label}'")
+                    hand.dismissShade()
+                    r("$tile ${if (want == false) "அணைத்தேன்" else "இயக்கினேன்"}",
+                      "$tile ${if (want == false) "turned off" else "turned on"}")
+                }, 650)
+            }
+            attempt(0)
+        }, 650)
+    }
+    private fun notificationFlow(c: Context, cmd: String, r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        hand.openNotifications()
+        handler.postDelayed({
+            val els = hand.analyze().filter { it.label.isNotBlank() }
+            Prefs.log(c, "Shade elements=" + els.map { it.label }.distinct().take(15))
+            val wantTap = listOf("tap","open","view","click","பார்","திற","அழுத்து")
+                .any { it in cmd }
+            if (!wantTap) { r("அறிவிப்புகளைத் திறந்தேன்", "Opened notifications"); return@postDelayed }
+            // Target after tap/open/view, else first real notification row.
+            var q = cmd
+            listOf("notification","notifications","tap","open","view","click",
+                   "அறிவிப்பு","பார்","திற").forEach { q = q.replace(it, " ") }
+            q = q.trim()
+            val skip = listOf("clear all","manage","silent","no notifications",
+                "android system","settings")
+            val row = (if (q.length > 2) hand.findBest(q, minScore = 45) else null)
+                ?: els.filter { el ->
+                    el.clickable && el.label.length > 3 &&
+                    skip.none { it in el.label.lowercase() } &&
+                    el.bounds.top > hand.resources.displayMetrics.heightPixels * 0.12
+                }.sortedBy { it.bounds.top }.firstOrNull()
+            if (row == null) r("அறிவிப்பு இல்லை", "No notification to open")
+            else { Prefs.log(c, "Notification tap '${row.label}' bounds=${row.bounds}")
+                   hand.tapElement(row); r("அறிவிப்பைத் திறந்தேன்", "Opened notification") }
+        }, 650)
+    }
+    private fun volumeFlow(c: Context, dir: Int, r: (String, String) -> Unit) {
+        val am = c.getSystemService(AudioManager::class.java)
+        when (dir) {
+            1 -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            -1 -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            else -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+        }
+        r("சத்தம் மாற்றினேன்", "Volume changed")
+    }
+    private fun brightnessFlow(c: Context, cmd: String, r: (String, String) -> Unit) {
+        val up = listOf("up","increase","more","அதிகம்","கூட்டு").any { it in cmd }
+        if (Settings.System.canWrite(c)) {
+            try {
+                val cur = Settings.System.getInt(c.contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS, 128)
+                val next = (cur + if (up) 60 else -60).coerceIn(10, 255)
+                Settings.System.putInt(c.contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                Settings.System.putInt(c.contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS, next)
+                r("பிரகாசம் மாற்றினேன்", "Brightness changed"); return
+            } catch (e: Exception) { Prefs.log(c, "Brightness fail $e") }
+        }
+        // No write-settings permission: quick-settings slider swipe.
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        hand.openQuickSettings()
+        handler.postDelayed({
+            val slider = hand.analyze().firstOrNull {
+                it.className.contains("SeekBar") || it.desc.lowercase().contains("brightness") }
+            if (slider != null) {
+                val y = slider.bounds.centerY().toFloat()
+                val x1 = slider.bounds.left + slider.bounds.width() * 0.3f
+                val x2 = slider.bounds.left + slider.bounds.width() * 0.85f
+                if (up) hand.swipe(x1, y, x2, y, 300) else hand.swipe(x2, y, x1, y, 300)
+                handler.postDelayed({ hand.dismissShade() }, 500)
+                r("பிரகாசம் மாற்றினேன்", "Brightness changed")
+            } else r("பிரகாசம் மாற்ற முடியவில்லை", "Could not change brightness")
+        }, 650)
+    }
+
+    // ---------- Game play (gated) ----------
+    private fun playFlow(c: Context, cmd: String, r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        val mode = when {
+            listOf("chess","சதுரங்கம்").any { it in cmd } -> "chess"
+            listOf("car","racing","race","buggy","asphalt","drift","கார்").any { it in cmd } -> "car"
+            listOf("runner","subway","temple","run").any { it in cmd } -> "runner"
+            else -> "game"
+        }
+        // Named game app in the command? Open it first, then play.
+        val named = installedApps(c)
+            .map { it to scoreApp(it.first, cmd.replace("play","").replace("விளையாடு","")) }
+            .filter { it.second >= 70 }.maxByOrNull { it.second }?.first
+        fun startIfGame() {
+            if (hand.foregroundIsGame()) {
+                hand.startPlaying(mode)
+                r("மனிதனைப் போல விளையாடுகிறேன்", "Playing like a human")
+            } else {
+                // NEVER random scroll when no game is open (bug).
+                Prefs.log(c, "Play refused: no game fg=${hand.foregroundPackage()}")
+                r("விளையாட்டு திறக்கவில்லை. எந்த விளையாட்டு என்று சொல்லுங்கள்",
+                  "No game is open. Tell me which game to play")
+            }
+        }
+        if (named != null && named.second != hand.foregroundPackage()) {
+            if (!Prefs.canAccess(c, named.second)) {
+                r("${named.first} தடுக்கப்பட்டுள்ளது", "${named.first} is blocked"); return
+            }
+            AppLauncher.launchApp(c, named.first, named.second) { ta, en ->
+                if (en.startsWith("Opened") || ta.contains("திறந்தேன்"))
+                    handler.postDelayed({ startIfGame() }, 900)
+                else r(ta, en)
+            }
+        } else startIfGame()
     }
 
     private fun runPending(c: Context, pending: String, speak: (String) -> Unit) {

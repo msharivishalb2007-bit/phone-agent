@@ -366,9 +366,9 @@ class BackgroundService : Service() {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             // Longer windows in command mode so the command is not cut off.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (commandMode) 900L else 800L)
+                if (commandMode) 650L else 700L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (commandMode) 600L else 600L)
+                if (commandMode) 400L else 500L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
                 if (commandMode) 400L else 500L)
             putExtra("android.speech.extra.SUPPRESS_BEEP", true)
@@ -440,7 +440,7 @@ class BackgroundService : Service() {
                 }
                 if (!awaitingCommand || executing) return
                 val parts = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
-                val fast = setOf("scroll","next","like","back","previous","adutha","அடுத்த","scroll down","scroll up")
+                val fast = setOf("scroll","next","like","back","previous","adutha","அடுத்த","scroll down","scroll up","home","stop","wifi on","wifi off","volume up","volume down")
                 for (part in parts) {
                     val n = norm(part)
                     if (n in fast) {

@@ -23,7 +23,7 @@ class AgentAccessibilityService : AccessibilityService() {
     /** Cooldown so queued/duplicate commands cannot machine-gun gestures. */
     private fun gestureAllowed(): Boolean {
         val now = System.currentTimeMillis()
-        if (now - lastGestureAt < 120) return false
+        if (now - lastGestureAt < 60) return false
         lastGestureAt = now; return true
     }
 
@@ -89,6 +89,73 @@ class AgentAccessibilityService : AccessibilityService() {
     }
     fun goBack() = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome() = performGlobalAction(GLOBAL_ACTION_HOME)
+    fun openNotifications() = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+    fun openQuickSettings() = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    fun openRecents() = performGlobalAction(GLOBAL_ACTION_RECENTS)
+    fun splitScreen() = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+    fun lockScreen() = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+    fun screenshot() = performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+    fun dismissShade() = performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+
+    fun longPress(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        return dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 650)).build(), null, null)
+    }
+    fun drag(x1: Float, y1: Float, x2: Float, y2: Float) =
+        swipe(x1, y1, x2, y2, 650)
+    fun pinch(zoomIn: Boolean) {
+        val m = resources.displayMetrics
+        val cx = m.widthPixels / 2f; val cy = m.heightPixels / 2f
+        val near = m.widthPixels * 0.08f; val far = m.widthPixels * 0.32f
+        val a = if (zoomIn) near else far; val b = if (zoomIn) far else near
+        val p1 = Path().apply { moveTo(cx - a, cy); lineTo(cx - b, cy) }
+        val p2 = Path().apply { moveTo(cx + a, cy); lineTo(cx + b, cy) }
+        dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0, 350))
+            .addStroke(GestureDescription.StrokeDescription(p2, 0, 350)).build(), null, null)
+    }
+    fun expandSynonyms(query: String): List<String> {
+        val q = normText(query)
+        val map = mapOf(
+            "wifi" to listOf("wi fi", "internet", "wlan"),
+            "wi fi" to listOf("wifi", "internet"),
+            "bluetooth" to listOf("bt"),
+            "torch" to listOf("flashlight", "flash light"),
+            "flashlight" to listOf("torch"),
+            "mobile data" to listOf("mobile", "data", "internet", "4g", "5g"),
+            "airplane" to listOf("aeroplane", "flight mode"),
+            "hotspot" to listOf("tethering", "mobile hotspot"),
+            "do not disturb" to listOf("dnd", "silent"),
+            "rotation" to listOf("auto rotate", "rotate"),
+            "reels" to listOf("reel", "clips"),
+            "settings" to listOf("setting"),
+            "வைஃபை" to listOf("wifi", "wi fi", "internet"),
+            "புளூடூத்" to listOf("bluetooth"),
+            "டார்ச்" to listOf("torch", "flashlight"),
+            "அமைப்புகள்" to listOf("settings"),
+            "அறிவிப்பு" to listOf("notification", "notifications"))
+        val out = mutableListOf(query)
+        for ((k, v) in map) if (q == k || q.contains(k)) out += v
+        return out.distinct()
+    }
+    /** Is the foreground app a game? Category + known game words. */
+    fun foregroundIsGame(): Boolean {
+        val pkg = foregroundPackage()
+        if (pkg == packageName) return true // own demo game
+        try {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            if (info.category == android.content.pm.ApplicationInfo.CATEGORY_GAME) return true
+            val label = packageManager.getApplicationLabel(info).toString().lowercase()
+            val words = listOf("chess","car","racing","race","runner","run","game",
+                "buggy","subway","minecraft","free fire","bgmi","pubg","candy",
+                "puzzle","ludo","temple","hill climb","asphalt","drift","snake")
+            if (words.any { it in label || it in pkg.lowercase() }) return true
+        } catch (_: Exception) {}
+        val labels = analyze().map { it.label.lowercase() }
+        return labels.any { it in listOf("play","start game","new game","level","score") } &&
+            labels.none { it.contains("chat") || it.contains("reels") }
+    }
 
     // ---------- Screen analysis engine ----------
     // The agent must SEE the screen before acting: dump the full
@@ -97,7 +164,9 @@ class AgentAccessibilityService : AccessibilityService() {
     data class Element(
         val text: String, val desc: String, val className: String,
         val bounds: Rect, val clickable: Boolean, val editable: Boolean,
-        val scrollable: Boolean, val node: AccessibilityNodeInfo
+        val scrollable: Boolean, val node: AccessibilityNodeInfo,
+        val checked: Boolean = false, val checkable: Boolean = false,
+        val selected: Boolean = false, val viewId: String = ""
     ) {
         val label: String get() = text.ifBlank { desc }
     }
@@ -110,7 +179,9 @@ class AgentAccessibilityService : AccessibilityService() {
             desc = n.contentDescription?.toString()?.trim() ?: "",
             className = n.className?.toString() ?: "",
             bounds = r, clickable = n.isClickable, editable = n.isEditable,
-            scrollable = n.isScrollable, node = n
+            scrollable = n.isScrollable, node = n,
+            checked = n.isChecked, checkable = n.isCheckable,
+            selected = n.isSelected, viewId = n.viewIdResourceName ?: ""
         )
     }
 
@@ -166,8 +237,11 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
         val els = all.filter { it.label.isNotBlank() && (allowEditable || !it.editable) }
+        val queries = expandSynonyms(query)
         return els.map { el ->
-            var sc = maxOf(matchScore(el.text, query), matchScore(el.desc, query))
+            var sc = queries.maxOf { q ->
+                maxOf(matchScore(el.text, q), matchScore(el.desc, q),
+                      if (el.viewId.isNotBlank()) matchScore(el.viewId.substringAfterLast('/').replace('_',' '), q) else 0) }
             if (sc > 0) {
                 if (el.clickable) sc += 15
                 else if (hasClickableAncestor(el.node)) sc += 5
@@ -276,9 +350,22 @@ class AgentAccessibilityService : AccessibilityService() {
     }
     fun allNodes(): List<AccessibilityNodeInfo> {
         val out = mutableListOf<AccessibilityNodeInfo>()
-        collect(rootInActiveWindow, out, 0)
+        // All interactive windows (app + notification shade + quick
+        // settings + dialogs), not only the active app window: shade
+        // tiles/notifications live in the SystemUI window.
+        try {
+            val wins = windows
+            if (!wins.isNullOrEmpty()) {
+                // Active window first, then the rest (shade on top).
+                val sorted = wins.sortedByDescending { it.isActive }
+                for (w in sorted) collect(w.root, out, 0)
+            }
+        } catch (_: Exception) {}
+        if (out.isEmpty()) collect(rootInActiveWindow, out, 0)
         return out
     }
+    fun screenSignature(): String =
+        analyze().joinToString("|") { it.label + it.bounds.toShortString() }.hashCode().toString()
     fun readAllText(): String {
         val texts = allNodes().mapNotNull { n ->
             (n.text?.toString() ?: n.contentDescription?.toString())?.trim()
@@ -319,36 +406,111 @@ class AgentAccessibilityService : AccessibilityService() {
         return true
     }
 
-    // Human-like game play: natural delays, occasional small mistakes.
-    fun startPlaying() {
+    // Human-like game play. ONLY started by CommandEngine after a
+    // game is verified in the foreground - never random scrolling
+    // on a non-game screen (reported bug).
+    private var playMode = "game"
+    private var chessMoveIndex = 0
+    fun startPlaying(mode: String = "game") {
         if (playing) return
-        playing = true
+        playing = true; playMode = mode; chessMoveIndex = 0
         playPackage = foregroundPackage()
+        Prefs.log(this, "Play start mode=$mode pkg=$playPackage")
         schedulePlay()
     }
     fun stopPlaying() { playing = false; handler.removeCallbacksAndMessages("play") }
     private fun schedulePlay() {
         if (!playing) return
-        val delay = Random.nextLong(900, 2400)
+        val delay = when (playMode) {
+            "chess" -> Random.nextLong(1800, 4200)   // think like a human
+            "car" -> Random.nextLong(700, 1600)
+            else -> Random.nextLong(650, 1400)
+        }
         handler.postDelayed({
             if (!playing) return@postDelayed
-            // Screen changed unexpectedly (app switch / popup): stop.
-            // Random swipes on the wrong screen looked like a glitch.
             val fg = foregroundPackage()
             if (playPackage.isNotBlank() && fg.isNotBlank() && fg != playPackage) {
                 Prefs.log(this, "Play stopped: screen changed $playPackage -> $fg")
                 stopPlaying(); return@postDelayed
             }
-            val m = resources.displayMetrics
-            val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
-            val mistake = Random.nextInt(100) < 15
-            when (Random.nextInt(4)) {
-                0 -> swipe(w * 0.3f, h * 0.7f, w * (if (mistake) 0.45f else 0.7f), h * 0.7f, Random.nextLong(180, 420))
-                1 -> swipe(w * 0.7f, h * 0.7f, w * (if (mistake) 0.55f else 0.3f), h * 0.7f, Random.nextLong(180, 420))
-                2 -> tap(w * Random.nextDouble(0.35, 0.65).toFloat(), h * Random.nextDouble(0.45, 0.75).toFloat())
-                else -> if (!mistake) swipe(w / 2, h * 0.8f, w / 2, h * 0.45f, Random.nextLong(150, 350))
+            when (playMode) {
+                "chess" -> chessMove()
+                "car" -> carMove()
+                else -> runnerMove()
             }
             schedulePlay()
         }, "play", delay)
+    }
+    /** Chess: find the board (largest near-square element or labelled
+     *  squares), play a sensible opening sequence piece->square with
+     *  human pauses. Coordinates from the real board bounds. */
+    private fun chessMove() {
+        val els = analyze()
+        // Labelled squares (e2, d4...) exposed by some chess apps.
+        val squares = els.filter { Regex("^[a-h][1-8]$").matches(it.label.trim().lowercase()) }
+        // Opening lines (from,to) - legal from the start position.
+        val lines = listOf(
+            "e2" to "e4", "g1" to "f3", "f1" to "c4", "d2" to "d3",
+            "c1" to "g5", "b1" to "c3", "d1" to "d2", "e1" to "g1")
+        val move = lines[chessMoveIndex % lines.size]; chessMoveIndex++
+        fun centreOf(sq: String): Pair<Float, Float>? {
+            squares.firstOrNull { it.label.trim().lowercase() == sq }?.let {
+                return it.bounds.centerX().toFloat() to it.bounds.centerY().toFloat() }
+            // Board = largest near-square visible element.
+            val m = resources.displayMetrics
+            val board = els.filter {
+                val w = it.bounds.width(); val h = it.bounds.height()
+                w > m.widthPixels * 0.55 && h > w * 0.8 && h < w * 1.25
+            }.maxByOrNull { it.bounds.width().toLong() * it.bounds.height() } ?: return null
+            val file = sq[0] - 'a'; val rank = sq[1] - '1'
+            val cellW = board.bounds.width() / 8f; val cellH = board.bounds.height() / 8f
+            // White at bottom (rank 1 at bottom). Human jitter inside cell.
+            val jx = Random.nextDouble(-0.18, 0.18).toFloat() * cellW
+            val jy = Random.nextDouble(-0.18, 0.18).toFloat() * cellH
+            return (board.bounds.left + cellW * (file + 0.5f) + jx) to
+                   (board.bounds.bottom - cellH * (rank + 0.5f) + jy)
+        }
+        val from = centreOf(move.first); val to = centreOf(move.second)
+        if (from == null || to == null) {
+            Prefs.log(this, "Chess: board not found, waiting (no random taps)")
+            return
+        }
+        Prefs.log(this, "Chess move ${move.first}->${move.second} from=$from to=$to")
+        lastGestureAt = 0L; tap(from.first, from.second)
+        handler.postDelayed({
+            if (playing) { lastGestureAt = 0L; tap(to.first, to.second) }
+        }, Random.nextLong(450, 950))
+    }
+    /** Car/racing: steer with timed lane swipes, occasional brake/
+     *  boost tap on visible controls, human mistakes. */
+    private fun carMove() {
+        val m = resources.displayMetrics
+        val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
+        val mistake = Random.nextInt(100) < 12
+        // Prefer labelled controls if the game exposes them.
+        val ctrl = listOf("left", "right", "brake", "boost", "nitro", "accelerate")
+            .shuffled().firstNotNullOfOrNull { findBest(it, minScore = 80) }
+        if (ctrl != null && Random.nextInt(100) < 55) {
+            Prefs.log(this, "Car control tap '${ctrl.label}'")
+            tapElement(ctrl); return
+        }
+        when (Random.nextInt(4)) {
+            0 -> swipe(w * 0.55f, h * 0.72f, w * (if (mistake) 0.42f else 0.22f), h * 0.72f, Random.nextLong(160, 320))
+            1 -> swipe(w * 0.45f, h * 0.72f, w * (if (mistake) 0.58f else 0.78f), h * 0.72f, Random.nextLong(160, 320))
+            2 -> tap(w * 0.82f, h * 0.8f) // boost/right pedal area
+            else -> tap(w * 0.18f, h * 0.8f) // brake/left pedal area
+        }
+    }
+    /** Runner: jump (swipe up), duck (swipe down), lane change. */
+    private fun runnerMove() {
+        val m = resources.displayMetrics
+        val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
+        val mistake = Random.nextInt(100) < 12
+        when (Random.nextInt(5)) {
+            0, 1 -> swipe(w / 2, h * 0.75f, w / 2, h * (if (mistake) 0.62f else 0.42f), Random.nextLong(140, 260)) // jump
+            2 -> swipe(w * 0.6f, h * 0.65f, w * 0.25f, h * 0.65f, Random.nextLong(140, 260))
+            3 -> swipe(w * 0.4f, h * 0.65f, w * 0.75f, h * 0.65f, Random.nextLong(140, 260))
+            else -> swipe(w / 2, h * 0.5f, w / 2, h * 0.78f, Random.nextLong(140, 260)) // duck
+        }
     }
 }

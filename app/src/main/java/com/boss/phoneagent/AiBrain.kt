@@ -119,7 +119,7 @@ object AiBrain {
             goalIndex++
             if (goalIndex >= goals.size) {
                 done("முடிந்தது", "Done")
-            } else handler.postDelayed({ plan(0) }, 350)
+            } else handler.postDelayed({ plan(0) }, 150)
         }
 
         plan = plan@{ step ->
@@ -139,7 +139,7 @@ object AiBrain {
             // copy/paste, alarms...): hand over immediately, logged.
             val localOnly = listOf("torch", "alarm", "battery", "copy", "paste",
                 "translate", "record", "photo", "camera", "video", "call",
-                "emergency", "notification", "play", "game", "டார்ச்", "அலாரம்",
+                "emergency", "notification", "play", "game", "wifi", "bluetooth", "volume", "brightness", "select", "tap", "டார்ச்", "அலாரம்",
                 "கேமரா", "வீடியோ", "புகைப்படம்")
             if (stepsDone == 0 && goalIndex == 0 &&
                 localOnly.any { it in g }) {
@@ -196,7 +196,7 @@ object AiBrain {
                 stepsDone++
                 AppLauncher.launchApp(c, "WhatsApp", "com.whatsapp") { ta, en ->
                     if (en.startsWith("Opened") || ta.contains("திறந்தேன்"))
-                        handler.postDelayed({ plan(step + 1) }, 350)
+                        handler.postDelayed({ plan(step + 1) }, 200)
                     else speak(if (c.tamil) ta else en)
                 }
                 return@plan
@@ -238,7 +238,7 @@ object AiBrain {
                     Prefs.log(c, "Brain decision: tap visible '${el.label}' " +
                         "score=${hand.matchScore(el.label, target)}")
                     hand.tapElement(el); stepsDone++
-                    handler.postDelayed({ nextGoal() }, 500)
+                    handler.postDelayed({ nextGoal() }, 250)
                     return@plan
                 }
             }
@@ -275,7 +275,7 @@ object AiBrain {
                     if (ok) {
                         Prefs.log(c, "Brain found '$label' after scrolling")
                         stepsDone++
-                        handler.postDelayed({ nextGoal() }, 500)
+                        handler.postDelayed({ nextGoal() }, 250)
                     } else if (stepsDone == 0 && goalIndex == 0) {
                         Prefs.log(c, "Brain could not plan, local fallback")
                         fallback()
