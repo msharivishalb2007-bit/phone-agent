@@ -23,7 +23,7 @@ class AgentAccessibilityService : AccessibilityService() {
     /** Cooldown so queued/duplicate commands cannot machine-gun gestures. */
     private fun gestureAllowed(): Boolean {
         val now = System.currentTimeMillis()
-        if (now - lastGestureAt < 300) return false
+        if (now - lastGestureAt < 120) return false
         lastGestureAt = now; return true
     }
 
@@ -55,11 +55,11 @@ class AgentAccessibilityService : AccessibilityService() {
         return currentPackage
     }
 
-    fun tap(x: Float, y: Float) {
-        if (!gestureAllowed()) return
+    fun tap(x: Float, y: Float): Boolean {
+        if (!gestureAllowed()) { Prefs.log(this, "Tap blocked by cooldown at $x,$y"); return false }
         val path = Path().apply { moveTo(x, y) }
-        dispatchGesture(GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null)
+        return dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null)
     }
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300) {
         if (!gestureAllowed()) return
@@ -102,7 +102,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val label: String get() = text.ifBlank { desc }
     }
 
-    fun analyze(): List<Element> = allNodes().mapNotNull { n ->
+    fun analyze(): List<Element> = allNodes().filter { it.isVisibleToUser }.mapNotNull { n ->
         val r = Rect(); n.getBoundsInScreen(r)
         if (r.width() <= 0 || r.height() <= 0) return@mapNotNull null
         Element(
@@ -169,28 +169,40 @@ class AgentAccessibilityService : AccessibilityService() {
         return els.map { el ->
             var sc = maxOf(matchScore(el.text, query), matchScore(el.desc, query))
             if (sc > 0) {
-                if (el.clickable || hasClickableAncestor(el.node)) sc += 10
+                if (el.clickable) sc += 15
+                else if (hasClickableAncestor(el.node)) sc += 5
+                val m = resources.displayMetrics
+                val areaFrac = el.bounds.width().toFloat() * el.bounds.height() /
+                    maxOf(1f, m.widthPixels.toFloat() * m.heightPixels)
+                if (areaFrac > 0.25) sc -= 40 // huge container, not the said item
+                if (el.label.length > query.length * 3 + 12) sc -= 15
                 // Penalise search boxes / hints so they never win over a real item.
                 val l = normText(el.label)
                 if (l.startsWith("search") || l.contains("search")) sc -= 60
             }
             el to sc
         }.filter { it.second >= minScore }
-            .maxByOrNull { it.second }?.first
+            .sortedWith(compareByDescending<Pair<Element,Int>> { it.second }
+                .thenBy { it.first.bounds.width().toLong() * it.first.bounds.height() })
+            .firstOrNull()?.first
     }
 
     fun tapElement(el: Element): Boolean {
-        var cur: AccessibilityNodeInfo? = el.node
-        while (cur != null) {
-            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                Prefs.log(this, "Tap '${el.label}' via click bounds=${el.bounds}")
-                return true
-            }
-            cur = cur.parent
+        // Re-read fresh bounds: stale bounds tapped the same wrong spot.
+        val fresh = Rect(); el.node.getBoundsInScreen(fresh)
+        val b = if (fresh.width() > 0 && fresh.height() > 0) fresh else el.bounds
+        val cx = b.centerX().toFloat(); val cy = b.centerY().toFloat()
+        Prefs.log(this, "Tap target='${el.label}' bounds=$b centre=$cx,$cy pkg=${foregroundPackage()}")
+        // Gesture at the exact centre of the SAID element. Walking up to a
+        // clickable ancestor and ACTION_CLICK-ing it activated the whole
+        // container / a different row - the reported wrong-spot taps.
+        val ok = tap(cx, cy)
+        if (!ok && el.node.isClickable) {
+            val clicked = el.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            Prefs.log(this, "Gesture blocked, node click fallback ok=$clicked")
+            return clicked
         }
-        Prefs.log(this, "Tap '${el.label}' via gesture at ${el.bounds.centerX()},${el.bounds.centerY()}")
-        tap(el.bounds.centerX().toFloat(), el.bounds.centerY().toFloat())
-        return true
+        return ok
     }
 
     /**
@@ -215,7 +227,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             Prefs.log(this, "Not visible $candidates, scrolling ${scroll + 1}/$maxScrolls")
             scrollDown()
-            handler.postDelayed({ attempt(scroll + 1) }, 800)
+            handler.postDelayed({ attempt(scroll + 1) }, 450)
         }
         attempt(0)
     }

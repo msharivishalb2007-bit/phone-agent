@@ -43,6 +43,9 @@ class BackgroundService : Service() {
         }
     }
     private var awaitingSince = 0L
+    private var lastOwnerAt = 0L
+    private var lastPartialCmd = ""
+    private var lastPartialAt = 0L
     private var commandRetries = 0
     private var running = false
     private var listening = false
@@ -88,7 +91,7 @@ class BackgroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val channel = NotificationChannel("agent", "Phone Agent", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel("agent", "Nilara", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val openIntent = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
@@ -101,7 +104,7 @@ class BackgroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notif = Notification.Builder(this, "agent")
-            .setContentTitle("Phone Agent")
+            .setContentTitle("Nilara")
             .setContentText(
                 if (tamil) "\"${wakePhrase()}\" என்று சொல்லுங்கள்"
                 else "Say \"${wakePhrase()}\""
@@ -129,7 +132,7 @@ class BackgroundService : Service() {
         }
         running = true
         try { registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF)) } catch (_: Exception) {}
-        handler.postDelayed({ listen() }, 800)
+        handler.postDelayed({ listen() }, 300)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -238,28 +241,29 @@ class BackgroundService : Service() {
     private fun verifyVoice(commandAfterWake: String) {
         verifying = true
         stopRecognizer()
-        VoicePrint.verify(this, 1.8, thresholdOffset = -0.07f) { name, score ->
+        VoicePrint.verify(this, 1.2, thresholdOffset = -0.07f) { name, score ->
             verifying = false
             if (name != null) {
                 Prefs.log(this, "Wake + voice matched: $name ${"%.2f".format(score)}")
                 sessionActive = true
+                lastOwnerAt = System.currentTimeMillis()
                 awaitingCommand = true
                 OrbOverlay.show(this) // glowing orb while session listens
                 awaitingSince = System.currentTimeMillis()
                 commandRetries = 0
                 if (commandAfterWake.isNotBlank()) {
                     execute(commandAfterWake)
-                    scheduleRestart(1500)
+                    scheduleRestart(400)
                 } else {
                     speak(if (tamil) "என்ன செய்ய வேண்டும்?"
                           else "What do you want to do?")
                     // Wait for the prompt to finish so the recognizer does
                     // not hear the agent's own voice.
-                    scheduleRestart(1800)
+                    scheduleRestart(900)
                 }
             } else {
                 // Not the enrolled voice: silent ignore, longer pause.
-                scheduleRestart(3000)
+                scheduleRestart(2000)
             }
         }
     }
@@ -273,6 +277,7 @@ class BackgroundService : Service() {
     }
 
     private fun execute(cmd: String) {
+        lastOwnerAt = System.currentTimeMillis()
         Prefs.log(this, "Command: $cmd")
         restoreMedia() // full volume back while command runs / reply speaks
         executing = true
@@ -285,7 +290,7 @@ class BackgroundService : Service() {
             executing = false
             // Resume listening only after the reply; listen() also
             // waits while TTS is speaking.
-            if (sessionActive) scheduleRestart(1600)
+            if (sessionActive) scheduleRestart(350)
         }
         // Safety: never let a missing callback wedge the session.
         handler.postDelayed({
@@ -302,23 +307,36 @@ class BackgroundService : Service() {
         if (!background) { stopSelf(); return }
         // Never restart the recognizer over a running command or the
         // agent's own reply.
-        if (executing || tts?.isSpeaking == true) { scheduleRestart(800); return }
+        if (executing || tts?.isSpeaking == true) { scheduleRestart(250); return }
         // Reels/media: WAKE listening pauses during playback so reel
         // speech can never trigger the agent. But once a session is
         // active (hey + voice already matched), keep command listening
         // even while media plays, ducking media to ~30% so short
         // commands are heard over the reel audio.
+        // Session expires when owner is idle, so reels/other voices
+        // later cannot trigger commands or keep mic/ducking alive.
+        if (sessionActive && lastOwnerAt > 0) {
+            val idle = System.currentTimeMillis() - lastOwnerAt
+            if (idle > 60000 || (mediaPlaying() && idle > 25000)) {
+                Prefs.log(this, "Session expired idle=${idle}ms media=${mediaPlaying()}")
+                endSession()
+            }
+        }
         if (mediaPlaying() && !sessionActive && !awaitingCommand) {
             scheduleRestart(3000); return
         }
-        if (sessionActive || awaitingCommand) duckMedia()
+        // No continuous ducking: volume must stay normal until the
+        // owner's own command actually runs.
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             scheduleRestart(6000)
             return
         }
         BeepSilencer.mute(this, 1100)
         try { recognizer?.destroy() } catch (_: Exception) {}
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        recognizer = if (Build.VERSION.SDK_INT >= 31 &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            else SpeechRecognizer.createSpeechRecognizer(this)
         val commandMode = awaitingCommand
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -330,15 +348,15 @@ class BackgroundService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
             // No partial results: partials of reel audio were triggering the mic.
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, commandMode)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             // Longer windows in command mode so the command is not cut off.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (commandMode) 2500L else 1200L)
+                if (commandMode) 900L else 800L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (commandMode) 1800L else 900L)
+                if (commandMode) 600L else 600L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                if (commandMode) 1200L else 700L)
+                if (commandMode) 400L else 500L)
             putExtra("android.speech.extra.SUPPRESS_BEEP", true)
         }
         recognizer?.setRecognitionListener(object : RecognitionListener {
@@ -357,7 +375,7 @@ class BackgroundService : Service() {
                 // resume itself after the reply. Otherwise pause
                 // between silent wake cycles (low duty cycle).
                 if (!verifying && !executing)
-                    scheduleRestart(if (awaitingCommand) 1200 else 2500)
+                    scheduleRestart(if (awaitingCommand) 300 else 1200)
             }
             override fun onError(error: Int) {
                 BeepSilencer.mute(this@BackgroundService, 700) // error beep
@@ -369,7 +387,7 @@ class BackgroundService : Service() {
                      error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
                      error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
                     commandRetries++
-                    scheduleRestart(700)
+                    scheduleRestart(300)
                     return
                 }
                 if (awaitingCommand && !sessionActive &&
@@ -377,17 +395,17 @@ class BackgroundService : Service() {
                     awaitingCommand = false
                 }
                 val delay = when (error) {
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 4000L
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1500L
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                        if (awaitingCommand) 1500L else 4000L
+                        if (awaitingCommand) 500L else 2500L
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> 10000L
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
                     SpeechRecognizer.ERROR_SERVER -> 6000L
                     else -> 4000L
                 }
-                val backoff = minOf(delay + errorStreak * 500L, 12000L)
+                val backoff = minOf(delay + errorStreak * 250L, 6000L)
                 scheduleRestart(backoff)
             }
             override fun onReadyForSpeech(p: Bundle?) {}
@@ -398,7 +416,24 @@ class BackgroundService : Service() {
                 BeepSilencer.mute(this@BackgroundService, 800) // stop beep
             }
             override fun onPartialResults(p: Bundle?) {
-                // Deliberately ignored: never trigger on partials.
+                // Fast path ONLY inside an owner-verified session and
+                // ONLY exact short commands, so scroll/next/like run
+                // instantly instead of waiting for final + silence.
+                if (!awaitingCommand || executing) return
+                val parts = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
+                val fast = setOf("scroll","next","like","back","previous","adutha","அடுத்த","scroll down","scroll up")
+                for (part in parts) {
+                    val n = norm(part)
+                    if (n in fast) {
+                        val now = System.currentTimeMillis()
+                        if (n == lastPartialCmd && now - lastPartialAt < 1500) return
+                        lastPartialCmd = n; lastPartialAt = now
+                        listening = false
+                        Prefs.log(this@BackgroundService, "Fast partial command: $n")
+                        execute(n)
+                        return
+                    }
+                }
             }
             override fun onEvent(e: Int, p: Bundle?) {}
         })

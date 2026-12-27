@@ -127,7 +127,7 @@ object AppLauncher {
                     "Tried to open $label. Turn on accessibility so I can confirm it opened")
                 !overlay -> r(
                     "$label திறக்க முடியவில்லை. அமைப்புகளில் 'மற்ற செயலிகளின் மேல் காட்டு' அனுமதி கொடுங்கள்",
-                    "Could not open $label. In Settings, allow 'Display over other apps' for Phone Agent")
+                    "Could not open $label. In Settings, allow 'Display over other apps' for Nilara")
                 else -> r("$label திறக்க முடியவில்லை", "Could not open $label")
             }
         }
@@ -234,7 +234,7 @@ object AppLauncher {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notif = Notification.Builder(c, "launch")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Phone Agent")
+                .setContentTitle("Nilara")
                 .setContentText(label)
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setPriority(Notification.PRIORITY_HIGH)

@@ -45,6 +45,9 @@ object BeepSilencer {
             try {
                 val am = c.getSystemService(AudioManager::class.java)
                 for (s in streams) {
+                    // Never mute MUSIC while a reel/video plays: that
+                    // was the repeated volume-drop the user reported.
+                    if (s == AudioManager.STREAM_MUSIC && am.isMusicActive) continue
                     saved[s] = am.getStreamVolume(s)
                     am.setStreamVolume(s, 0, 0)
                 }

@@ -22,7 +22,8 @@ object Prefs {
         get() = sp(this).getBoolean("background", false)
         set(v) { sp(this).edit().putBoolean("background", v).apply() }
     var Context.wakeName: String
-        get() = sp(this).getString("wakeName", "hey agent") ?: "hey agent"
+        get() { val v = sp(this).getString("wakeName", "hey nilara") ?: "hey nilara"
+            return if (v.trim().lowercase() in setOf("hey agent","agent","")) "hey nilara" else v }
         set(v) { sp(this).edit().putString("wakeName", v).apply() }
     var Context.activeSession: String
         get() = sp(this).getString("activeSession", "") ?: ""

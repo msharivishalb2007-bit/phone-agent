@@ -283,7 +283,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("Phone Agent", color = TextMain,
+                                Text("Nilara", color = TextMain,
                                     fontWeight = FontWeight.ExtraBold, fontSize = 23.sp)
                                 Text(t("உங்கள் குரல் உதவியாளர்", "Your voice assistant"),
                                     color = TextDim, fontSize = 12.sp)

@@ -20,7 +20,7 @@
     </queries>
 
     <application
-        android:label="Phone Agent"
+        android:label="Nilara"
         android:theme="@style/Theme.PhoneAgent">
 
         <activity android:name=".MainActivity" android:exported="true">
@@ -38,7 +38,7 @@
 
         <service
             android:name=".AgentAccessibilityService"
-            android:label="Phone Agent"
+            android:label="Nilara"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:exported="true">
             <intent-filter>

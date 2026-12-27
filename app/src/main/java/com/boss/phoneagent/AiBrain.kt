@@ -119,7 +119,7 @@ object AiBrain {
             goalIndex++
             if (goalIndex >= goals.size) {
                 done("முடிந்தது", "Done")
-            } else handler.postDelayed({ plan(0) }, 700)
+            } else handler.postDelayed({ plan(0) }, 350)
         }
 
         plan = plan@{ step ->
@@ -177,7 +177,7 @@ object AiBrain {
                 if (field != null && text.isNotBlank()) {
                     Prefs.log(c, "Brain decision: type into '${field.label}'")
                     hand.setTextOn(field, text); stepsDone++
-                    handler.postDelayed({ nextGoal() }, 600)
+                    handler.postDelayed({ nextGoal() }, 300)
                     return@plan
                 }
             }
@@ -196,7 +196,7 @@ object AiBrain {
                 stepsDone++
                 AppLauncher.launchApp(c, "WhatsApp", "com.whatsapp") { ta, en ->
                     if (en.startsWith("Opened") || ta.contains("திறந்தேன்"))
-                        handler.postDelayed({ plan(step + 1) }, 700)
+                        handler.postDelayed({ plan(step + 1) }, 350)
                     else speak(if (c.tamil) ta else en)
                 }
                 return@plan
@@ -224,7 +224,7 @@ object AiBrain {
                                         it[goalIndex] = rest }
                                     plan(step + 1)
                                 } else nextGoal()
-                            }, 700)
+                            }, 350)
                         } else speak(if (c.tamil) ta else en)
                     }
                     return@plan
@@ -238,7 +238,7 @@ object AiBrain {
                     Prefs.log(c, "Brain decision: tap visible '${el.label}' " +
                         "score=${hand.matchScore(el.label, target)}")
                     hand.tapElement(el); stepsDone++
-                    handler.postDelayed({ nextGoal() }, 1000)
+                    handler.postDelayed({ nextGoal() }, 500)
                     return@plan
                 }
             }
@@ -262,7 +262,7 @@ object AiBrain {
                         handler.postDelayed({
                             if (norm(target) == norm(app.first)) nextGoal()
                             else plan(step + 1)
-                        }, 700)
+                        }, 350)
                     } else speak(if (c.tamil) ta else en)
                 }
                 return@plan
@@ -275,7 +275,7 @@ object AiBrain {
                     if (ok) {
                         Prefs.log(c, "Brain found '$label' after scrolling")
                         stepsDone++
-                        handler.postDelayed({ nextGoal() }, 1000)
+                        handler.postDelayed({ nextGoal() }, 500)
                     } else if (stepsDone == 0 && goalIndex == 0) {
                         Prefs.log(c, "Brain could not plan, local fallback")
                         fallback()

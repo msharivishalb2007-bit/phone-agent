@@ -51,7 +51,7 @@ object CommandEngine {
             "அடுத்த", "பின்னாடி", "டார்ச்", "நிறுத்து")
             .any { cmd == it || cmd.startsWith("$it ") }
         val nowMs = System.currentTimeMillis()
-        if (cmd.isNotBlank() && cmd == lastCmdNorm && nowMs - lastCmdAt < 3000) {
+        if (cmd.isNotBlank() && cmd == lastCmdNorm && nowMs - lastCmdAt < 1200) {
             Prefs.log(c, "Duplicate command ignored: $raw"); speakIn(""); return
         }
         if (!instant && c.pendingAction.isBlank() && AiBrain.available() &&
@@ -127,7 +127,7 @@ object CommandEngine {
                 if (text.isBlank()) r("உரை கிடைக்கவில்லை", "No text found")
                 else {
                     val cm = c.getSystemService(ClipboardManager::class.java)
-                    cm.setPrimaryClip(ClipData.newPlainText("Phone Agent", text))
+                    cm.setPrimaryClip(ClipData.newPlainText("Nilara", text))
                     r("நகலெடுத்து சேமித்தேன்", "Copied and saved to clipboard")
                 }
             }
