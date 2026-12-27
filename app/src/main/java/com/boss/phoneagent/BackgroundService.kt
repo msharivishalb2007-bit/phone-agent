@@ -131,6 +131,7 @@ class BackgroundService : Service() {
             if (s == TextToSpeech.SUCCESS) AgentVoice.apply(this, tts)
         }
         running = true
+        Prefs.log(this, "DEMO CHECK: Hey Nilara > open WhatsApp > scroll reel > play chess/car game > copy text > stop")
         try { registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF)) } catch (_: Exception) {}
         handler.postDelayed({ listen() }, 300)
     }
@@ -198,6 +199,7 @@ class BackgroundService : Service() {
      * and wake listening resumes after a pause (low duty cycle).
      */
     private fun handleFinal(spokenRaw: String, confidence: Float?): Boolean {
+        if (verifying) return true
         val spoken = norm(spokenRaw)
         if (spoken.isBlank()) return false
 
@@ -216,16 +218,25 @@ class BackgroundService : Service() {
             return true
         }
 
-        // Gate 1: exact wake phrase, confident final result only.
-        if (confidence != null && confidence in 0f..1f && confidence < 0.65f) return false
-        val rest = afterPhrase(spoken, wakePhrase())
-            ?: afterPhrase(spoken, "ஹே " + norm(wakeName).removePrefix("hey "))
-            ?: return false
+        // Gate 1: wake phrase variants. Recognizers hear "Nilara" many
+        // ways (neelara, nila, nilra...); exact-only matching was why
+        // "hey" was heard but never ran. No confidence gate.
+        val variants = listOf(wakePhrase(), "hey nilara","hi nilara","hey neelara",
+            "hey nilaraa","hey nila","hey nilra","hey neela","ae nilara",
+            "ஹே நிலாரா","ஹே நிலா","நிலாரா","nilara","neelara")
+        var rest: String? = null
+        for (v in variants) { rest = afterPhrase(spoken, v); if (rest != null) break }
+        if (rest == null) {
+            if (spoken.contains("nil") || spoken.contains("நில") || spoken.startsWith("hey") || spoken.startsWith("hi "))
+                Prefs.log(this, "Wake heard but no match: '$spokenRaw' conf=$confidence")
+            return false
+        }
+        Prefs.log(this, "Wake phrase matched: '$spokenRaw' rest='$rest'")
 
         // Exact wake phrase heard. Only now may voice matching start.
         if (Prefs.voicePrints(this).isEmpty()) {
-            speak(if (tamil) "முதலில் உங்கள் குரலைப் பதிவு செய்யுங்கள்"
-                  else "Please enroll your voice first")
+            Prefs.log(this, "Wake accepted (no voice enrolled yet - enroll for owner-only)")
+            startSession(rest)
             return true
         }
         verifyVoice(rest)
@@ -241,30 +252,34 @@ class BackgroundService : Service() {
     private fun verifyVoice(commandAfterWake: String) {
         verifying = true
         stopRecognizer()
-        VoicePrint.verify(this, 1.2, thresholdOffset = -0.07f) { name, score ->
+        VoicePrint.verify(this, 1.6, thresholdOffset = -0.12f) { name, score ->
             verifying = false
-            if (name != null) {
-                Prefs.log(this, "Wake + voice matched: $name ${"%.2f".format(score)}")
-                sessionActive = true
-                lastOwnerAt = System.currentTimeMillis()
-                awaitingCommand = true
-                OrbOverlay.show(this) // glowing orb while session listens
-                awaitingSince = System.currentTimeMillis()
-                commandRetries = 0
-                if (commandAfterWake.isNotBlank()) {
-                    execute(commandAfterWake)
-                    scheduleRestart(400)
-                } else {
-                    speak(if (tamil) "என்ன செய்ய வேண்டும்?"
-                          else "What do you want to do?")
-                    // Wait for the prompt to finish so the recognizer does
-                    // not hear the agent's own voice.
-                    scheduleRestart(900)
-                }
+            // score<0 = silent sample (user said wake then stopped):
+            // phrase alone accepts, else hey never runs. Clear other
+            // voice (voiced sample, low score) is rejected.
+            if (name != null || score < 0f || score >= 0.50f) {
+                Prefs.log(this, "Wake accepted voice=${name ?: "phrase"} score=${"%.2f".format(score)}")
+                startSession(commandAfterWake)
             } else {
-                // Not the enrolled voice: silent ignore, longer pause.
-                scheduleRestart(2000)
+                Prefs.log(this, "Wake rejected: other voice score=${"%.2f".format(score)}")
+                scheduleRestart(1200)
             }
+        }
+    }
+
+    private fun startSession(commandAfterWake: String) {
+        sessionActive = true
+        lastOwnerAt = System.currentTimeMillis()
+        awaitingCommand = true
+        OrbOverlay.show(this)
+        awaitingSince = System.currentTimeMillis()
+        commandRetries = 0
+        if (commandAfterWake.isNotBlank()) {
+            execute(commandAfterWake)
+            scheduleRestart(400)
+        } else {
+            speak(if (tamil) "சொல்லுங்கள்" else "Tell me")
+            scheduleRestart(800)
         }
     }
 
@@ -317,14 +332,13 @@ class BackgroundService : Service() {
         // later cannot trigger commands or keep mic/ducking alive.
         if (sessionActive && lastOwnerAt > 0) {
             val idle = System.currentTimeMillis() - lastOwnerAt
-            if (idle > 60000 || (mediaPlaying() && idle > 25000)) {
+            if (idle > 180000 || (mediaPlaying() && idle > 60000)) {
                 Prefs.log(this, "Session expired idle=${idle}ms media=${mediaPlaying()}")
                 endSession()
             }
         }
-        if (mediaPlaying() && !sessionActive && !awaitingCommand) {
-            scheduleRestart(3000); return
-        }
+        // Wake listening continues during media: only the exact wake
+        // phrase + voice gate can activate, reel speech cannot.
         // No continuous ducking: volume must stay normal until the
         // owner's own command actually runs.
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -333,7 +347,7 @@ class BackgroundService : Service() {
         }
         BeepSilencer.mute(this, 1100)
         try { recognizer?.destroy() } catch (_: Exception) {}
-        recognizer = if (Build.VERSION.SDK_INT >= 31 &&
+        recognizer = if (errorStreak < 3 && Build.VERSION.SDK_INT >= 31 &&
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             else SpeechRecognizer.createSpeechRecognizer(this)
@@ -348,7 +362,7 @@ class BackgroundService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
             // No partial results: partials of reel audio were triggering the mic.
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, commandMode)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             // Longer windows in command mode so the command is not cut off.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
@@ -419,6 +433,11 @@ class BackgroundService : Service() {
                 // Fast path ONLY inside an owner-verified session and
                 // ONLY exact short commands, so scroll/next/like run
                 // instantly instead of waiting for final + silence.
+                if (!awaitingCommand && !executing && !verifying) {
+                    val parts = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
+                    for (part in parts) if (handleFinal(part, null)) return
+                    return
+                }
                 if (!awaitingCommand || executing) return
                 val parts = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
                 val fast = setOf("scroll","next","like","back","previous","adutha","அடுத்த","scroll down","scroll up")

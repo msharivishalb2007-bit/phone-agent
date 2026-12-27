@@ -54,12 +54,12 @@ object Prefs {
         (sp(c).getString("history", "") ?: "").lines().filter { it.isNotBlank() }
     fun clearHistory(c: Context) { sp(c).edit().remove("history").apply() }
     fun log(c: Context, entry: String) {
-        val h = (listOf(entry) + history(c)).take(50)
+        val h = (listOf(entry) + history(c)).take(100)
         sp(c).edit().putString("history", h.joinToString("\n")).apply()
     }
 
     var Context.voiceThreshold: Float
-        get() = sp(this).getFloat("voiceThreshold", 0.75f)
+        get() = minOf(sp(this).getFloat("voiceThreshold", 0.62f), 0.62f)
         set(v) { sp(this).edit().putFloat("voiceThreshold", v).apply() }
 
     // Enrolled voiceprints: "name|f1,f2,..." MFCC embedding. The voice
