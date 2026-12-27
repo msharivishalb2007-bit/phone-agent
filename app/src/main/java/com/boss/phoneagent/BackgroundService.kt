@@ -236,10 +236,10 @@ class BackgroundService : Service() {
         // Exact wake phrase heard. Only now may voice matching start.
         if (Prefs.voicePrints(this).isEmpty()) {
             Prefs.log(this, "Wake accepted (no voice enrolled yet - enroll for owner-only)")
-            startSession(rest)
+            startSession(rest ?: "")
             return true
         }
-        verifyVoice(rest)
+        verifyVoice(rest ?: "")
         return true
     }
 
