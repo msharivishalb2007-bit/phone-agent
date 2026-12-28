@@ -97,6 +97,10 @@ object AiBrain {
                 fallback: () -> Unit) {
         val hand = AgentAccessibilityService.instance
         if (hand == null) { fallback(); return }
+        val hardware = Regex("(?i)torch|alarm|battery|wifi|bluetooth|volume|brightness|camera|photo|video|record|call|emergency|play|game|notification|copy|paste|translate|டார்ச்|அலாரம்|கேமரா")
+        if (LocalLlm.modelFile(c).exists() && !hardware.containsMatchIn(command)) {
+            LocalLlm.run(c, command, speak, fallback); return
+        }
         // Split compound command into sub-goals.
         var goals = listOf(command)
         for (w in splitWords) {

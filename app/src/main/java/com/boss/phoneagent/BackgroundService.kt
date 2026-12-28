@@ -179,6 +179,7 @@ class BackgroundService : Service() {
 
     private fun endSession() {
         sessionActive = false
+        LocalLlm.cancel()
         awaitingCommand = false
         restoreMedia()
         AgentAccessibilityService.instance?.stopPlaying()
@@ -252,6 +253,7 @@ class BackgroundService : Service() {
     private fun verifyVoice(commandAfterWake: String) {
         verifying = true
         stopRecognizer()
+        OrbOverlay.show(this) // silent cue: keep speaking for the voice check
         VoicePrint.verify(this, 1.6, thresholdOffset = -0.12f) { name, score ->
             verifying = false
             // score<0 = silent sample (user said wake then stopped):
@@ -262,6 +264,7 @@ class BackgroundService : Service() {
                 startSession(commandAfterWake)
             } else {
                 Prefs.log(this, "Wake rejected: other voice score=${"%.2f".format(score)}")
+                OrbOverlay.hide()
                 scheduleRestart(1200)
             }
         }
@@ -279,6 +282,7 @@ class BackgroundService : Service() {
             scheduleRestart(400)
         } else {
             speak(if (tamil) "சொல்லுங்கள்" else "Tell me")
+            OrbOverlay.state = OrbOverlay.LISTENING
             scheduleRestart(800)
         }
     }
@@ -296,11 +300,14 @@ class BackgroundService : Service() {
         Prefs.log(this, "Command: $cmd")
         restoreMedia() // full volume back while command runs / reply speaks
         executing = true
+        OrbOverlay.state = OrbOverlay.THINKING
         // Release mic/audio focus BEFORE launching apps or speaking, so
         // the recognizer never competes with the command it just heard.
         stopRecognizer()
         CommandEngine.execute(this, cmd) { result ->
             Prefs.log(this, "Result: $result")
+            OrbOverlay.state = OrbOverlay.SPEAKING
+            handler.removeCallbacks(safety)
             speak(result)
             executing = false
             // Resume listening only after the reply; listen() also
@@ -308,9 +315,12 @@ class BackgroundService : Service() {
             if (sessionActive) scheduleRestart(350)
         }
         // Safety: never let a missing callback wedge the session.
-        handler.postDelayed({
-            if (executing) { executing = false; if (sessionActive) scheduleRestart(500) }
-        }, 45000) // multi-step brain plans need longer
+        handler.removeCallbacks(safety)
+        handler.postDelayed(safety, 120000) // multi-step brain plans need longer
+    }
+
+    private val safety = Runnable {
+        if (executing) { executing = false; if (sessionActive) scheduleRestart(500) }
     }
 
     private fun mediaPlaying(): Boolean = try {
@@ -346,6 +356,7 @@ class BackgroundService : Service() {
             return
         }
         BeepSilencer.mute(this, 1100)
+        if (awaitingCommand) OrbOverlay.state = OrbOverlay.LISTENING
         try { recognizer?.destroy() } catch (_: Exception) {}
         recognizer = if (errorStreak < 3 && Build.VERSION.SDK_INT >= 31 &&
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
@@ -372,6 +383,11 @@ class BackgroundService : Service() {
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
                 if (commandMode) 400L else 500L)
             putExtra("android.speech.extra.SUPPRESS_BEEP", true)
+            if (Build.VERSION.SDK_INT >= 33) {
+                val words = arrayListOf("Hey Nilara")
+                if (commandMode) words.addAll(CommandEngine.installedApps(this@BackgroundService).map { it.first })
+                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, words)
+            }
         }
         recognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {

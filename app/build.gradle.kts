@@ -25,4 +25,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
 }

@@ -23,7 +23,8 @@ object AgentVoice {
         val n = v.name.lowercase()
         if ("female" in n || "-f-" in n || n.endsWith("-f")) s += 900
         if ("neural" in n || "natural" in n || "wavenet" in n || "chirp" in n) s += 700
-        if ("network" in n || v.isNetworkConnectionRequired) s += 300
+        if (v.isNetworkConnectionRequired) s -= 5000 // offline only
+        if (v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true) s -= 9000
         if (v.locale.country.equals("IN", true)) s += 100
         if ("male" in n && "female" !in n) s -= 400
         return s
@@ -37,8 +38,8 @@ object AgentVoice {
         val chosen = voices.firstOrNull { it.name == c.chosenVoice }
         val best = chosen ?: voices.firstOrNull()
         if (best != null) tts.voice = best
-        tts.setSpeechRate(0.98f)
-        tts.setPitch(1.12f) // warm, friendly, natural
+        tts.setSpeechRate(1.0f)
+        tts.setPitch(1.0f) // unshifted pitch sounds most human
     }
 
     fun friendlyName(v: Voice): String {

@@ -2,105 +2,107 @@ package com.boss.phoneagent
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.RadialGradient
-import android.graphics.Shader
-import android.os.Build
+import android.graphics.*
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import kotlin.math.PI
+import kotlin.math.sin
 
-/**
- * Small floating glowing orb shown ONLY while a command session is
- * active (after wake + voice match), like a listening indicator.
- * Non-touchable, never blocks the app underneath. Hidden otherwise.
- * If overlay permission is missing, silently skipped.
- */
+/** Siri-style top glow with a crystal core. Touches pass through. */
 object OrbOverlay {
-    private var view: OrbView? = null
-    private var wm: WindowManager? = null
+    const val LISTENING = 0
+    const val THINKING = 1
+    const val SPEAKING = 2
+    @Volatile var state = LISTENING
+    private var view: View? = null
     private var animator: ValueAnimator? = null
 
-    private class OrbView(c: Context) : View(c) {
-        var pulse = 0f
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private class Glow(c: Context) : View(c) {
+        var t = 0f
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val path = Path()
+        private val colors = intArrayOf(0xFF00E5FF.toInt(), 0xFF7C4DFF.toInt(), 0xFFFF4FD8.toInt())
+
         override fun onDraw(canvas: Canvas) {
-            val cx = width / 2f; val cy = height / 2f
-            val base = minOf(width, height) / 2f
-            // outer glow rings (pulse)
-            for (i in 2 downTo 1) {
-                val r = base * (0.55f + 0.16f * i + 0.10f * pulse)
-                paint.shader = null
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 3f
-                paint.color = if (i == 1) Color.argb(140, 0, 229, 255)
-                              else Color.argb(70, 124, 77, 255)
-                canvas.drawCircle(cx, cy, r.coerceAtMost(base - 2f), paint)
+            val d = resources.displayMetrics.density
+            val w = width.toFloat()
+            val speed = when (state) { THINKING -> 3; SPEAKING -> 2; else -> 1 }
+            val a = t * 2f * PI.toFloat() * speed
+            // dark glass fade
+            p.style = Paint.Style.FILL
+            p.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), 0xCC050814.toInt(), 0, Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, 0f, w, height.toFloat(), p)
+            // flowing waves
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 3 * d
+            p.shader = LinearGradient(0f, 0f, w, 0f, colors, null, Shader.TileMode.CLAMP)
+            val amp = (if (state == SPEAKING) 16 else 9) * d
+            for (i in 0..2) {
+                path.reset()
+                for (s in 0..60) {
+                    val x = w * s / 60
+                    val y = 100 * d + sin(s / 60f * PI.toFloat()) * amp * sin(s * 0.22f + a + i * 2f)
+                    if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                p.alpha = 230 - i * 65
+                canvas.drawPath(path, p)
             }
-            // glowing core: violet -> cyan radial gradient
-            val coreR = base * (0.52f + 0.06f * pulse)
-            paint.style = Paint.Style.FILL
-            paint.shader = RadialGradient(
-                cx - coreR * 0.3f, cy - coreR * 0.3f, coreR * 1.6f,
-                intArrayOf(Color.rgb(0, 229, 255), Color.rgb(124, 77, 255),
-                    Color.rgb(40, 20, 110)),
-                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-            canvas.drawCircle(cx, cy, coreR, paint)
-            paint.shader = null
-            // highlight
-            paint.color = Color.argb(200, 255, 255, 255)
-            canvas.drawCircle(cx - coreR * 0.35f, cy - coreR * 0.35f, coreR * 0.16f, paint)
+            // pulsing, rotating crystal core
+            val cx = w / 2; val cy = 56 * d
+            val r = (22 + 3 * sin(a * 2)) * d
+            p.alpha = 255
+            p.style = Paint.Style.FILL
+            p.shader = RadialGradient(cx, cy, r * 1.9f, intArrayOf(0xAA7C4DFF.toInt(), 0), null, Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx, cy, r * 1.9f, p)
+            canvas.save()
+            canvas.rotate(t * 360f * speed, cx, cy)
+            p.shader = SweepGradient(cx, cy, colors + colors[0], null)
+            canvas.drawCircle(cx, cy, r, p)
+            canvas.restore()
+            p.shader = RadialGradient(cx - r / 3, cy - r / 3, r, 0xDDFFFFFF.toInt(), 0, Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx, cy, r, p)
         }
     }
 
     fun show(c: Context) {
-        if (view != null) return
-        if (!Settings.canDrawOverlays(c)) return // skip silently
+        state = LISTENING
+        if (view != null || !Settings.canDrawOverlays(c)) return
         try {
             val app = c.applicationContext
-            val manager = app.getSystemService(WindowManager::class.java)
-            val v = OrbView(app)
-            val size = (76 * app.resources.displayMetrics.density).toInt()
-            val type = if (Build.VERSION.SDK_INT >= 26)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+            val d = app.resources.displayMetrics.density
+            val v = Glow(app)
             val lp = WindowManager.LayoutParams(
-                size, size, type,
+                WindowManager.LayoutParams.MATCH_PARENT, (130 * d).toInt(),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
-                x = (18 * app.resources.displayMetrics.density).toInt()
-                y = (110 * app.resources.displayMetrics.density).toInt()
-            }
-            manager.addView(v, lp)
-            view = v; wm = manager
+                PixelFormat.TRANSLUCENT)
+            lp.gravity = Gravity.TOP
+            lp.alpha = 0.8f // Android 12+ blocks touches under more opaque overlays
+            app.getSystemService(WindowManager::class.java).addView(v, lp)
+            view = v
+            v.translationY = -130 * d
+            v.animate().translationY(0f).setDuration(320).start()
             animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 1100
-                repeatMode = ValueAnimator.REVERSE
+                duration = 3000
                 repeatCount = ValueAnimator.INFINITE
-                interpolator = AccelerateDecelerateInterpolator()
-                addUpdateListener {
-                    v.pulse = it.animatedValue as Float
-                    v.invalidate()
-                }
+                interpolator = LinearInterpolator()
+                addUpdateListener { v.t = it.animatedValue as Float; v.invalidate() }
                 start()
             }
-        } catch (_: Exception) {
-            view = null; wm = null
-        }
+        } catch (_: Exception) { view = null }
     }
 
     fun hide() {
-        try { animator?.cancel() } catch (_: Exception) {}
+        animator?.cancel()
         animator = null
-        try { view?.let { wm?.removeView(it) } } catch (_: Exception) {}
-        view = null; wm = null
+        view?.let {
+            try { it.context.getSystemService(WindowManager::class.java).removeView(it) } catch (_: Exception) {}
+        }
+        view = null
     }
 }

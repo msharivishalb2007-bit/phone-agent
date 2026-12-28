@@ -18,6 +18,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
     private val handler = Handler(android.os.Looper.getMainLooper())
     private var playing = false
+    private var playRunnable: Runnable? = null
     private var playPackage = ""
     private var lastGestureAt = 0L
     /** Cooldown so queued/duplicate commands cannot machine-gun gestures. */
@@ -418,7 +419,7 @@ class AgentAccessibilityService : AccessibilityService() {
         Prefs.log(this, "Play start mode=$mode pkg=$playPackage")
         schedulePlay()
     }
-    fun stopPlaying() { playing = false; handler.removeCallbacksAndMessages("play") }
+    fun stopPlaying() { playing = false; playRunnable?.let { handler.removeCallbacks(it) } }
     private fun schedulePlay() {
         if (!playing) return
         val delay = when (playMode) {
@@ -426,12 +427,12 @@ class AgentAccessibilityService : AccessibilityService() {
             "car" -> Random.nextLong(700, 1600)
             else -> Random.nextLong(650, 1400)
         }
-        handler.postDelayed({
-            if (!playing) return@postDelayed
+        val r = Runnable {
+            if (!playing) return@Runnable
             val fg = foregroundPackage()
             if (playPackage.isNotBlank() && fg.isNotBlank() && fg != playPackage) {
                 Prefs.log(this, "Play stopped: screen changed $playPackage -> $fg")
-                stopPlaying(); return@postDelayed
+                stopPlaying(); return@Runnable
             }
             when (playMode) {
                 "chess" -> chessMove()
@@ -439,7 +440,9 @@ class AgentAccessibilityService : AccessibilityService() {
                 else -> runnerMove()
             }
             schedulePlay()
-        }, "play", delay)
+        }
+        playRunnable = r
+        handler.postDelayed(r, delay)
     }
     /** Chess: find the board (largest near-square element or labelled
      *  squares), play a sensible opening sequence piece->square with
