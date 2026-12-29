@@ -496,6 +496,7 @@ class AgentAccessibilityService : AccessibilityService() {
             return false
         }
         playing = true; playMode = mode; chessMoveIndex = 0
+        carCycle = 0; carSteerDir = 0; carControls = null
         if (mode == "chess") ChessBrain.reset()
         playPackage = foregroundPackage()
         Prefs.log(this, "Play start mode=$mode pkg=$playPackage")
@@ -519,10 +520,11 @@ class AgentAccessibilityService : AccessibilityService() {
         if (!playing) return
         if (playMode == "chess" && chessPending != null) return // verify drives
         val delay = when (playMode) {
-            "chess" -> if (chessAwaitingOpponent) 1500L
-                       else Random.nextLong(1600, 3200) // think like a human
-            "car" -> Random.nextLong(550, 1200)
-            else -> Random.nextLong(550, 1100)
+            "chess" -> if (chessAwaitingOpponent) 700L
+                       else Random.nextLong(800, 2000) // faster human think
+            "car" -> Random.nextLong(750, 850) // accel-hold cycle
+            "runner" -> Random.nextLong(400, 700)
+            else -> Random.nextLong(450, 800)
         }
         val r = Runnable {
             if (!playing) return@Runnable
@@ -705,16 +707,57 @@ class AgentAccessibilityService : AccessibilityService() {
     /** Chess: locate real board, move ONLY the user's side (white at
      *  bottom), verify on screen, retry drag/alternative coords,
      *  commit only when verified, then wait for opponent reply. */
+    /** Read the ACTUAL board: piece elements mapped to squares by
+     *  on-screen position, else square+piece labels. Returns true if
+     *  the model now matches the screen. */
+    private fun syncChessBoard(els: List<Element>, map: BoardMap): Boolean {
+        val cell = map.rect.width() / 8f
+        val bySquare = mutableMapOf<String, String>()
+        for (el in els) {
+            val label = el.text + " " + el.desc + " " +
+                el.viewId.substringAfterLast('/')
+            if (ChessBrain.pieceFromLabel(label) == null) continue
+            val cx = el.bounds.centerX().toFloat()
+            val cy = el.bounds.centerY().toFloat()
+            val nearest = map.centres.entries.minByOrNull {
+                val dx = it.value.first - cx; val dy = it.value.second - cy
+                dx * dx + dy * dy }
+            if (nearest != null) {
+                val dx = nearest.value.first - cx; val dy = nearest.value.second - cy
+                if (kotlin.math.sqrt(dx * dx + dy * dy) < cell * 0.65f)
+                    bySquare[nearest.key] = label
+            }
+        }
+        if (bySquare.size >= 10 && ChessBrain.syncFromSquareLabels(bySquare)) {
+            Prefs.log(this, "Chess board synced from ${bySquare.size} piece elements")
+            return true
+        }
+        if (ChessBrain.trySyncFromLabels(els.map { it.text + " " + it.desc })) {
+            Prefs.log(this, "Chess board synced from screen labels")
+            return true
+        }
+        Prefs.log(this, "Chess board sync unavailable (piece elements=${bySquare.size}); " +
+            "continuing with tracked model")
+        return false
+    }
+
     private fun chessMove(): Boolean {
         if (chessPending != null) return true // verification in flight
         val els = analyze()
-        if (ChessBrain.trySyncFromLabels(els.map { it.text + " " + it.desc }))
-            Prefs.log(this, "Chess board synced from screen labels")
         val map = deriveBoard(els)
         chessUserWhite = map.userWhite
+        syncChessBoard(els, map)
         val chosen = ChessBrain.chooseMoveFor(chessUserWhite)
         if (chosen == null) {
-            Prefs.log(this, "Chess: no legal move for user side white=$chessUserWhite")
+            // Never let the loop die (stopped after 3 moves): it may
+            // be the opponent's turn or a stale model. Wait, resync,
+            // try again. Only user stop / screen change ends play.
+            Prefs.log(this, "Chess: no legal move white=$chessUserWhite; " +
+                "waiting + resync retry")
+            handler.postDelayed({
+                if (playing && playMode == "chess" && chessPending == null &&
+                    !chessAwaitingOpponent) chessMove()
+            }, 2500)
             return false
         }
         chessPending = chosen; chessAttempt = 0
@@ -723,7 +766,8 @@ class AgentAccessibilityService : AccessibilityService() {
             "userWhite=$chessUserWhite elements=${els.size} " +
             "visible=${els.map { it.label }.filter { it.isNotBlank() }.distinct().take(10)}")
         Prefs.log(this, "Chess analysis chose ${chosen.uci()} " +
-            "eval=${ChessBrain.evaluate(ChessBrain.board)}")
+            "depth=${ChessBrain.lastDepth} nodes=${ChessBrain.lastNodes} " +
+            "think=${ChessBrain.lastThinkMs}ms reason: ${ChessBrain.lastReason}")
         performChessAttempt(map)
         return true
     }
@@ -741,20 +785,20 @@ class AgentAccessibilityService : AccessibilityService() {
         Prefs.log(this, "Chess move $fromSq->$toSq attempt=$chessAttempt " +
             "source=${map.source} from=$from to=$to")
         if (chessAttempt == 0) {
-            // Tap piece (firm 130ms), pause, tap destination centre.
+            // Tap piece (firm 130ms), short pause, tap destination.
             tapHold(from.first, from.second, 130)
             handler.postDelayed({
                 if (!playing || chessPending != move) return@postDelayed
                 chessSigSelected = chessSignature()
                 tapHold(to.first, to.second, 130)
-                handler.postDelayed({ verifyChessMove(move) }, 1100)
-            }, 650)
+                handler.postDelayed({ verifyChessMove(move) }, 650)
+            }, 350)
         } else {
             // Retry as a drag (many chess apps accept drag, not tap-tap).
             chessSigSelected = chessSigBefore
             lastGestureAt = 0L
-            swipe(from.first, from.second, to.first, to.second, 500)
-            handler.postDelayed({ verifyChessMove(move) }, 1200)
+            swipe(from.first, from.second, to.first, to.second, 420)
+            handler.postDelayed({ verifyChessMove(move) }, 800)
         }
     }
 
@@ -778,59 +822,170 @@ class AgentAccessibilityService : AccessibilityService() {
                 "retry attempt=$chessAttempt source=${map.source} rect=${map.rect}")
             performChessAttempt(map)
         } else {
-            Prefs.log(this, "Chess move ${move.uci()} NOT verified after 3 attempts; " +
-                "stopping (model not advanced). Send Command history screenshot")
+            // Canvas board: signature may never change even when the
+            // piece moved. Do NOT stop (stopped after 3 moves):
+            // resync from screen; if sync shows our piece still on
+            // the from-square the move truly failed, so re-choose;
+            // otherwise assume it landed, commit and keep playing.
+            val els = analyze(); val map = deriveBoard(els)
+            val synced = syncChessBoard(els, map)
             chessPending = null
-            stopPlaying()
+            if (synced && ChessBrain.board[move.from] != 0 &&
+                (ChessBrain.board[move.from] > 0) == chessUserWhite &&
+                ChessBrain.board[move.to] == 0) {
+                Prefs.log(this, "Chess move ${move.uci()} failed on real board; re-choosing")
+                handler.postDelayed({ if (playing) chessMove() }, 600)
+            } else {
+                Prefs.log(this, "Chess move ${move.uci()} unverified after 3 attempts; " +
+                    "continuing loop (synced=$synced)")
+                if (!synced) ChessBrain.commit(move)
+                else ChessBrain.history += move.uci()
+                chessSigAfterOurs = chessSignature(); chessStableSig = ""
+                chessAwaitingOpponent = true; chessOpponentPolls = 0
+                schedulePlay()
+            }
         }
     }
 
     private fun chessOpponentPoll() {
+        val els = analyze()
+        val status = els.map { it.label.lowercase() }.joinToString(" ")
+        if (listOf("checkmate", "stalemate", "you won", "you lost",
+                "game over", "draw").any { it in status }) {
+            Prefs.log(this, "Chess game over detected; stopping")
+            stopPlaying(); return
+        }
         val sig = chessSignature()
-        if (sig == chessSigAfterOurs) {
-            chessOpponentPolls++
-            if (chessOpponentPolls % 20 == 0)
+        chessOpponentPolls++
+        // Timeout: canvas signature may never change, so waiting for
+        // it stalled the loop after ~3 moves. After ~10s assume the
+        // reply happened, resync actual board, and move again.
+        val timedOut = chessOpponentPolls > 14
+        val ourTurnText = listOf("your move", "your turn", "waiting for you")
+            .any { it in status }
+        if (sig == chessSigAfterOurs && !timedOut && !ourTurnText) {
+            if (chessOpponentPolls % 10 == 0)
                 Prefs.log(this, "Chess waiting opponent reply polls=$chessOpponentPolls")
             schedulePlay(); return
         }
-        chessOpponentPolls++
-        if (sig != chessStableSig || chessOpponentPolls < 2) {
-            // Opponent animating / status just changed; let it settle
-            // so we never tap during the computer's turn.
+        if (!timedOut && sig != chessStableSig && chessOpponentPolls < 3) {
+            // Opponent animating; let it settle one poll.
             chessStableSig = sig; schedulePlay(); return
         }
-        // Opponent reply seen and settled: sync real board if labels
-        // expose it, else commit predicted reply, then our next move.
         chessAwaitingOpponent = false
-        val els = analyze()
-        if (ChessBrain.trySyncFromLabels(els.map { it.text + " " + it.desc }))
-            Prefs.log(this, "Chess opponent reply synced from labels")
-        else {
+        val map = deriveBoard(els)
+        if (!syncChessBoard(els, map)) {
             ChessBrain.predictOpponentAndCommit(!chessUserWhite)
-            Prefs.log(this, "Chess opponent reply detected, predicted in model")
+            Prefs.log(this, "Chess opponent reply " +
+                (if (timedOut) "assumed (timeout)" else "detected") +
+                ", predicted in model")
+        } else {
+            Prefs.log(this, "Chess opponent reply synced from actual board" +
+                if (timedOut) " (after timeout)" else "")
         }
-        schedulePlay()
+        schedulePlay() // think 0.8-2s, then next move; loop continues
     }
-    /** Car/racing: steer with timed lane swipes, occasional brake/
-     *  boost tap on visible controls, human mistakes. */
-    private fun carMove(): Boolean {
+    // Car control map, re-derived from screen labels/icons; position
+    // fallback = BB Racing layout (steer bottom-left, pedals
+    // bottom-right, nitro above pedals). Canvas games expose no
+    // labels, so the fallback is what actually drives BB Racing.
+    private data class CarControls(
+        val left: Pair<Float, Float>, val right: Pair<Float, Float>,
+        val accel: Pair<Float, Float>, val brake: Pair<Float, Float>,
+        val nitro: Pair<Float, Float>, val source: String)
+    private var carControls: CarControls? = null
+    private var carCycle = 0
+    private var carSteerDir = 0 // -1 left, 0 straight, 1 right
+
+    private fun deriveCarControls(): CarControls {
         val m = resources.displayMetrics
         val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
-        val mistake = Random.nextInt(100) < 12
-        // Prefer labelled controls if the game exposes them.
-        val ctrl = listOf("left", "right", "brake", "boost", "nitro", "accelerate")
-            .shuffled().firstNotNullOfOrNull { findBest(it, minScore = 80) }
-        if (ctrl != null && Random.nextInt(100) < 55) {
-            Prefs.log(this, "Car control tap '${ctrl.label}'")
-            return tapElement(ctrl)
+        val els = analyze()
+        fun find(vararg words: String): Pair<Float, Float>? {
+            for (el in els) {
+                val label = (el.text + " " + el.desc + " " +
+                    el.viewId.substringAfterLast('/').replace('_', ' '))
+                    .lowercase()
+                if (words.any { it in label } &&
+                    el.bounds.width() < w * 0.35 && el.bounds.height() < h * 0.45)
+                    return el.bounds.centerX().toFloat() to
+                        el.bounds.centerY().toFloat()
+            }
+            return null
         }
-        when (Random.nextInt(4)) {
-            0 -> swipe(w * 0.55f, h * 0.72f, w * (if (mistake) 0.42f else 0.22f), h * 0.72f, Random.nextLong(160, 320))
-            1 -> swipe(w * 0.45f, h * 0.72f, w * (if (mistake) 0.58f else 0.78f), h * 0.72f, Random.nextLong(160, 320))
-            2 -> tap(w * 0.82f, h * 0.8f) // boost/right pedal area
-            else -> tap(w * 0.18f, h * 0.8f) // brake/left pedal area
+        val left = find("steer left", "turn left", "left arrow", "◀", "⬅")
+        val right = find("steer right", "turn right", "right arrow", "▶", "➡")
+        val accel = find("accelerate", "accelerator", "gas", "throttle", "pedal")
+        val brake = find("brake", "reverse")
+        val nitro = find("nitro", "boost", "turbo")
+        val labelled = listOf(left, right, accel, brake, nitro).count { it != null }
+        val controls = CarControls(
+            left ?: (w * 0.08f to h * 0.82f),
+            right ?: (w * 0.22f to h * 0.82f),
+            accel ?: (w * 0.92f to h * 0.82f),
+            brake ?: (w * 0.78f to h * 0.86f),
+            nitro ?: (w * 0.92f to h * 0.58f),
+            if (labelled >= 3) "screen-labels($labelled/5)"
+            else "BB-layout-fallback(labelled=$labelled/5)")
+        if (carControls?.source != controls.source)
+            Prefs.log(this, "Car controls ${controls.source} L=${controls.left} " +
+                "R=${controls.right} accel=${controls.accel} " +
+                "brake=${controls.brake} nitro=${controls.nitro}")
+        carControls = controls
+        return controls
+    }
+
+    /** Multi-touch: HOLD accelerate while steering / nitro in the
+     *  same gesture. Old code did random swipes and never held the
+     *  pedal, so the car barely moved (worse than chess). */
+    private fun carGesture(c: CarControls, steer: Int, nitro: Boolean,
+                           brake: Boolean): Boolean {
+        val builder = GestureDescription.Builder()
+        fun stroke(p: Pair<Float, Float>, start: Long, dur: Long) {
+            val path = Path().apply { moveTo(p.first, p.second) }
+            builder.addStroke(GestureDescription.StrokeDescription(path, start, dur))
         }
-        return true
+        if (brake) stroke(c.brake, 0, 420)
+        else stroke(c.accel, 0, 720) // hold pedal whole cycle
+        if (steer < 0) stroke(c.left, 60, Random.nextLong(220, 420))
+        if (steer > 0) stroke(c.right, 60, Random.nextLong(220, 420))
+        if (nitro && !brake) stroke(c.nitro, 150, 160)
+        lastGestureAt = 0L
+        return dispatchGesture(builder.build(), null, null)
+    }
+
+    /** Car/racing medium human: pedal held continuously, steering
+     *  corrections in short bursts (never one direction held long),
+     *  nitro every few seconds, rare brake, small mistakes. */
+    private fun carMove(): Boolean {
+        val c = if (carCycle % 4 == 0 || carControls == null)
+            deriveCarControls() else carControls!!
+        carCycle++
+        // Menu/start button visible? Tap it, then race next cycle.
+        if (carCycle % 6 == 1) {
+            val start = listOf("race", "start", "play", "continue", "next", "retry")
+                .firstNotNullOfOrNull { findBest(it, minScore = 90) }
+            if (start != null && start.bounds.centerY() >
+                resources.displayMetrics.heightPixels * 0.35) {
+                Prefs.log(this, "Car menu tap '${start.label}'")
+                return tapElement(start)
+            }
+        }
+        // Steering state machine: mostly straight, alternate
+        // corrections, recover toward centre after a turn.
+        val roll = Random.nextInt(100)
+        carSteerDir = when {
+            carSteerDir != 0 && roll < 65 -> 0          // release turn
+            carSteerDir != 0 && roll < 80 -> -carSteerDir // counter-steer
+            carSteerDir == 0 && roll < 38 -> -1
+            carSteerDir == 0 && roll < 76 -> 1
+            else -> carSteerDir
+        }
+        val brake = Random.nextInt(100) < 6
+        val nitro = !brake && carCycle % Random.nextInt(7, 12) == 0
+        if (carCycle % 10 == 0)
+            Prefs.log(this, "Car cycle=$carCycle steer=$carSteerDir nitro=$nitro brake=$brake")
+        return carGesture(c, carSteerDir, nitro, brake)
     }
     /** Any other game: tap visible play/start/controls, else human
      *  taps/swipes in the play area - actually performs, never speaks only. */
@@ -848,6 +1003,13 @@ class AgentAccessibilityService : AccessibilityService() {
     }
     /** Runner: jump (swipe up), duck (swipe down), lane change. */
     private fun runnerMove(): Boolean {
+        // Labelled controls if exposed (jump/duck buttons).
+        val btn = listOf("jump", "duck", "slide", "roll")
+            .shuffled().firstNotNullOfOrNull { findBest(it, minScore = 85) }
+        if (btn != null && Random.nextInt(100) < 50) {
+            Prefs.log(this, "Runner control tap '${btn.label}'")
+            return tapElement(btn)
+        }
         val m = resources.displayMetrics
         val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
         val mistake = Random.nextInt(100) < 12

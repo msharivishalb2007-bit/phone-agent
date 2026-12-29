@@ -52,6 +52,15 @@ object ChessBrain {
     private var castling = 15 // WK WQ BK BQ bits
     private var epSquare = -1
     var movesPlayed = 0; private set
+    val history = mutableListOf<String>()
+    var lastReason = ""; private set
+    var lastEval = 0; private set
+    var lastDepth = 0; private set
+    var lastNodes = 0L; private set
+    var lastThinkMs = 0L; private set
+    private var nodes = 0L
+    private var deadline = 0L
+    private class Timeout : Exception()
 
     fun reset() {
         board = IntArray(64)
@@ -61,30 +70,98 @@ object ChessBrain {
             board[48 + f] = -1; board[56 + f] = -back[f]
         }
         whiteToMove = true; castling = 15; epSquare = -1; movesPlayed = 0
+        history.clear(); lastReason = ""
     }
+
+    // Opening book keyed by UCI move history (both colours).
+    private val book = mapOf(
+        "" to listOf("e2e4", "d2d4"),
+        "e2e4" to listOf("e7e5", "c7c5", "e7e6"),
+        "d2d4" to listOf("d7d5", "g8f6"),
+        "e2e4 e7e5" to listOf("g1f3"),
+        "e2e4 c7c5" to listOf("g1f3"),
+        "e2e4 e7e6" to listOf("d2d4"),
+        "d2d4 d7d5" to listOf("c2c4"),
+        "d2d4 g8f6" to listOf("c2c4"),
+        "e2e4 e7e5 g1f3" to listOf("b8c6"),
+        "e2e4 c7c5 g1f3" to listOf("d7d6", "b8c6"),
+        "d2d4 d7d5 c2c4" to listOf("e7e6", "c7c6"),
+        "e2e4 e7e5 g1f3 b8c6" to listOf("f1b5", "f1c4"),
+        "e2e4 e7e5 g1f3 b8c6 f1b5" to listOf("a7a6"),
+        "e2e4 e7e5 g1f3 b8c6 f1c4" to listOf("f8c5"),
+        "e2e4 c7c5 g1f3 d7d6" to listOf("d2d4"),
+        "d2d4 d7d5 c2c4 e7e6" to listOf("b1c3"),
+        "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6" to listOf("b5a4"),
+        "e2e4 c7c5 g1f3 d7d6 d2d4" to listOf("c5d4"),
+        "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5" to listOf("c2c3"),
+        "d2d4 d7d5 c2c4 e7e6 b1c3" to listOf("g8f6"))
     init { reset() }
 
-    /** Rebuild from screen labels like "white pawn e2" if the app exposes them. */
-    fun trySyncFromLabels(labels: List<String>): Boolean {
-        val names = mapOf("pawn" to 1, "knight" to 2, "bishop" to 3,
-            "rook" to 4, "queen" to 5, "king" to 6)
-        val found = mutableListOf<Triple<Int, Int, Boolean>>()
-        for (raw in labels) {
-            val l = raw.lowercase()
-            val sq = Regex("\\b([a-h])([1-8])\\b").find(l) ?: continue
-            val piece = names.entries.firstOrNull { it.key in l } ?: continue
-            val white = "white" in l || ("black" !in l && sq.groupValues[2].toInt() <= 2)
-            found += Triple((sq.groupValues[2].toInt() - 1) * 8 +
-                (sq.groupValues[1][0] - 'a'), piece.value, white)
+    private val pieceNames = mapOf("pawn" to 1, "knight" to 2, "bishop" to 3,
+        "rook" to 4, "queen" to 5, "king" to 6)
+    private val unicodePieces = mapOf('♙' to (1 to true), '♘' to (2 to true),
+        '♗' to (3 to true), '♖' to (4 to true), '♕' to (5 to true), '♔' to (6 to true),
+        '♟' to (1 to false), '♞' to (2 to false), '♝' to (3 to false),
+        '♜' to (4 to false), '♛' to (5 to false), '♚' to (6 to false))
+
+    /** Piece type+colour from any label format an app may expose:
+     *  "white pawn", "PawnWhite", "black_knight", unicode glyphs. */
+    fun pieceFromLabel(raw: String): Pair<Int, Boolean>? {
+        for (ch in raw) unicodePieces[ch]?.let { return it }
+        val l = raw.lowercase().replace(Regex("[^a-z]"), "")
+        val piece = pieceNames.entries.firstOrNull { it.key in l } ?: return null
+        val white = when {
+            "white" in l || l.startsWith("w") && piece.key in l.drop(1) -> true
+            "black" in l -> false
+            else -> return null // colour unknown: do not guess a piece
         }
+        return piece.value to white
+    }
+
+    private fun installSynced(found: List<Triple<Int, Int, Boolean>>): Boolean {
         // Require both kings: a partial label set must not replace
         // the model board with a wrong position.
         if (found.size < 10 || found.none { it.second == 6 && it.third } ||
             found.none { it.second == 6 && !it.third }) return false
-        board = IntArray(64)
-        for ((i, p, w) in found) board[i] = if (w) p else -p
-        castling = 0; epSquare = -1
+        val nb = IntArray(64)
+        for ((i, p, w) in found) nb[i] = if (w) p else -p
+        if (nb.contentEquals(board)) return true // already in sync
+        board = nb
+        // Castling rights only if king/rooks still home.
+        castling = 0
+        if (board[4] == 6 && board[7] == 4) castling = castling or 1
+        if (board[4] == 6 && board[0] == 4) castling = castling or 2
+        if (board[60] == -6 && board[63] == -4) castling = castling or 4
+        if (board[60] == -6 && board[56] == -4) castling = castling or 8
+        epSquare = -1
         return true
+    }
+
+    /** Rebuild from screen labels like "white pawn e2" if exposed. */
+    fun trySyncFromLabels(labels: List<String>): Boolean {
+        val found = mutableListOf<Triple<Int, Int, Boolean>>()
+        for (raw in labels) {
+            val sq = Regex("\\b([a-h])([1-8])\\b").find(raw.lowercase()) ?: continue
+            val (piece, white) = pieceFromLabel(raw) ?: continue
+            found += Triple((sq.groupValues[2].toInt() - 1) * 8 +
+                (sq.groupValues[1][0] - 'a'), piece, white)
+        }
+        return installSynced(found)
+    }
+
+    /** Rebuild from piece elements mapped to squares by their on-screen
+     *  position (caller maps element centre -> nearest square). This
+     *  reads the ACTUAL board each turn instead of predicting the
+     *  opponent reply, which desynced after ~3 moves (weak computer
+     *  does not play the predicted best reply). */
+    fun syncFromSquareLabels(squareToLabel: Map<String, String>): Boolean {
+        val found = mutableListOf<Triple<Int, Int, Boolean>>()
+        for ((sq, label) in squareToLabel) {
+            if (sq.length != 2) continue
+            val (piece, white) = pieceFromLabel(label) ?: continue
+            found += Triple((sq[1] - '1') * 8 + (sq[0] - 'a'), piece, white)
+        }
+        return installSynced(found)
     }
 
     private fun inside(f: Int, r: Int) = f in 0..7 && r in 0..7
@@ -238,14 +315,97 @@ object ChessBrain {
             score += (if (white) 1 else -1) * shield * 12
             if (attacked(b, k, !white)) score += if (white) -30 else 30
         }
+        // Bishop pair, pawn structure, passed pawns, rook files.
+        for (white in listOf(true, false)) {
+            val s = if (white) 1 else -1
+            var bishops = 0
+            val pawnFiles = IntArray(8)
+            for (i in 0..63) {
+                if (b[i] == s * 3) bishops++
+                if (b[i] == s * 1) pawnFiles[i % 8]++
+            }
+            var v = if (bishops >= 2) 30 else 0
+            for (f in 0..7) {
+                if (pawnFiles[f] > 1) v -= 12 * (pawnFiles[f] - 1) // doubled
+                if (pawnFiles[f] > 0 &&
+                    (f == 0 || pawnFiles[f - 1] == 0) &&
+                    (f == 7 || pawnFiles[f + 1] == 0)) v -= 10 // isolated
+            }
+            for (i in 0..63) {
+                if (b[i] == s * 1) { // passed pawn bonus by advancement
+                    val f = i % 8; val r = i / 8; var passed = true
+                    val ranks = if (white) (r + 1)..7 else 0 until r
+                    for (rr in ranks) for (df in -1..1)
+                        if (inside(f + df, rr) && b[rr * 8 + f + df] == -s) passed = false
+                    if (passed) v += (if (white) r else 7 - r) * 8
+                }
+                if (b[i] == s * 4) { // rook on open/semi-open file
+                    val f = i % 8
+                    var own = false; var enemy = false
+                    for (r in 0..7) {
+                        if (b[r * 8 + f] == s) own = true
+                        if (b[r * 8 + f] == -s) enemy = true
+                    }
+                    if (!own) v += if (!enemy) 25 else 12
+                }
+            }
+            score += s * v
+        }
         return score
+    }
+
+    private fun orderScore(b: IntArray, m: Move): Int {
+        var sc = 0
+        val victim = abs(b[m.to])
+        if (victim != 0) sc += 10000 + values[victim] * 10 - values[abs(b[m.from])] / 10
+        if (m.promo != 0) sc += 9000 + values[m.promo]
+        if (m.castle != 0) sc += 500
+        return sc
+    }
+
+    /** Quiescence: keep searching captures so a "winning" capture that
+     *  is recaptured next ply is not misevaluated (horizon effect). */
+    private fun quiesce(b: IntArray, white: Boolean, alphaIn: Int,
+                        betaIn: Int, castle: Int, ep: Int, qDepth: Int): Int {
+        nodes++
+        if (nodes and 2047L == 0L && System.currentTimeMillis() > deadline) throw Timeout()
+        val stand = evaluate(b)
+        if (qDepth <= 0) return stand
+        var alpha = alphaIn; var beta = betaIn
+        if (white) {
+            if (stand >= beta) return stand
+            if (stand > alpha) alpha = stand
+            var best = stand
+            for (m in legalMoves(b, white, castle, ep)
+                    .filter { b[it.to] != 0 || it.promo != 0 }
+                    .sortedByDescending { orderScore(b, it) }) {
+                best = max(best, quiesce(apply(b, m), false, alpha, beta,
+                    nextCastle(castle, b, m), nextEp(b, m), qDepth - 1))
+                alpha = max(alpha, best); if (alpha >= beta) break
+            }
+            return best
+        } else {
+            if (stand <= alpha) return stand
+            if (stand < beta) beta = stand
+            var best = stand
+            for (m in legalMoves(b, white, castle, ep)
+                    .filter { b[it.to] != 0 || it.promo != 0 }
+                    .sortedByDescending { orderScore(b, it) }) {
+                best = min(best, quiesce(apply(b, m), true, alpha, beta,
+                    nextCastle(castle, b, m), nextEp(b, m), qDepth - 1))
+                beta = min(beta, best); if (alpha >= beta) break
+            }
+            return best
+        }
     }
 
     private fun search(b: IntArray, white: Boolean, depth: Int,
                        alphaIn: Int, betaIn: Int, castle: Int, ep: Int): Int {
-        if (depth == 0) return evaluate(b)
+        nodes++
+        if (nodes and 2047L == 0L && System.currentTimeMillis() > deadline) throw Timeout()
+        if (depth == 0) return quiesce(b, white, alphaIn, betaIn, castle, ep, 6)
         val moves = legalMoves(b, white, castle, ep)
-            .sortedByDescending { values[abs(b[it.to])] } // captures first
+            .sortedByDescending { orderScore(b, it) }
         if (moves.isEmpty()) {
             val king = b.indexOf(if (white) 6 else -6)
             return if (king >= 0 && attacked(b, king, !white))
@@ -282,24 +442,81 @@ object ChessBrain {
         return c
     }
 
-    /** Best move for the side to move (depth 3), with a small human
-     *  choice among near-best moves so play is not robotic. */
-    fun bestMove(depth: Int = 3): Move? {
+    private fun reasonFor(m: Move, evalAfter: Int): String {
+        val piece = abs(board[m.from]); val victim = abs(board[m.to])
+        val names = listOf("", "pawn", "knight", "bishop", "rook", "queen", "king")
+        val parts = mutableListOf<String>()
+        when {
+            m.castle != 0 -> parts += "castle king safety"
+            m.promo != 0 -> parts += "promote to ${names[m.promo]}"
+            victim != 0 -> parts += "capture ${names[victim]} with ${names[piece]}"
+            piece == 1 && m.to % 8 in 3..4 && m.to / 8 in 3..4 -> parts += "claim centre"
+            (piece == 2 || piece == 3) && m.from / 8 in listOf(0, 7) ->
+                parts += "develop ${names[piece]}"
+            piece == 1 -> parts += "pawn advance"
+            else -> parts += "improve ${names[piece]}"
+        }
+        val nb = apply(board, m)
+        val enemyKing = nb.indexOf(if (whiteToMove) -6 else 6)
+        if (enemyKing >= 0 && attacked(nb, enemyKing, whiteToMove)) parts += "check"
+        if (attacked(board, m.from, !whiteToMove) &&
+            !attacked(board, m.from, whiteToMove) && victim == 0)
+            parts += "escape attack"
+        parts += "eval ${if (whiteToMove) evalAfter else -evalAfter}cp"
+        return parts.joinToString(", ")
+    }
+
+    /** Best move: opening book first, else iterative deepening to
+     *  depth 4 + quiescence inside a ~1.2s cap (keeps the faster
+     *  0.8-2s human think time), small choice among near-best. */
+    fun bestMove(maxDepth: Int = 4): Move? {
         val moves = legalMoves()
         if (moves.isEmpty()) return null
-        val scored = moves.map { m ->
-            m to search(apply(board, m), !whiteToMove, depth - 1,
-                Int.MIN_VALUE / 2, Int.MAX_VALUE / 2,
-                nextCastle(castling, board, m), nextEp(board, m))
-        }.sortedByDescending { if (whiteToMove) it.second else -it.second }
-        val top = scored.first().second
-        val near = scored.filter {
-            abs(it.second - top) <= 25 }.take(3)
-        return near.random().first
+        val t0 = System.currentTimeMillis()
+        book[history.joinToString(" ")]?.let { options ->
+            val legal = options.mapNotNull { u ->
+                moves.firstOrNull { it.uci() == u } }
+            if (legal.isNotEmpty()) {
+                val m = legal.random()
+                lastDepth = 0; lastNodes = 0
+                lastThinkMs = System.currentTimeMillis() - t0
+                lastEval = evaluate(apply(board, m))
+                lastReason = "opening book, " + reasonFor(m, lastEval)
+                return m
+            }
+        }
+        nodes = 0; deadline = t0 + 1200
+        var best: Move? = null; var bestScore = 0; var doneDepth = 0
+        try {
+            for (depth in 2..maxDepth) {
+                val scored = moves.map { m ->
+                    m to search(apply(board, m), !whiteToMove, depth - 1,
+                        Int.MIN_VALUE / 2, Int.MAX_VALUE / 2,
+                        nextCastle(castling, board, m), nextEp(board, m))
+                }.sortedByDescending { if (whiteToMove) it.second else -it.second }
+                val top = scored.first().second
+                val near = scored.filter { abs(it.second - top) <= 15 }.take(2)
+                val pick = near.random()
+                best = pick.first; bestScore = pick.second; doneDepth = depth
+                if (System.currentTimeMillis() - t0 > 550) break
+            }
+        } catch (_: Timeout) { /* keep deepest completed iteration */ }
+        if (best == null) { // timed out even at depth 2: greedy fallback
+            best = moves.maxByOrNull { orderScore(board, it) +
+                (if (whiteToMove) evaluate(apply(board, it))
+                 else -evaluate(apply(board, it))) }
+            bestScore = evaluate(apply(board, best!!)); doneDepth = 1
+        }
+        lastDepth = doneDepth; lastNodes = nodes
+        lastThinkMs = System.currentTimeMillis() - t0
+        lastEval = bestScore
+        lastReason = reasonFor(best!!, bestScore)
+        return best
     }
 
     /** Apply a move to the internal board and flip the turn. */
     fun commit(m: Move) {
+        history += m.uci()
         castling = nextCastle(castling, board, m)
         epSquare = nextEp(board, m)
         board = apply(board, m)
@@ -316,7 +533,7 @@ object ChessBrain {
      */
     fun chooseMoveFor(userWhite: Boolean): Move? {
         whiteToMove = userWhite
-        val m = bestMove(3) ?: return null
+        val m = bestMove(4) ?: return null
         val piece = board[m.from]
         if (piece == 0 || (piece > 0) != userWhite) return null
         return m
