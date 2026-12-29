@@ -97,8 +97,13 @@ object AiBrain {
                 fallback: () -> Unit) {
         val hand = AgentAccessibilityService.instance
         if (hand == null) { fallback(); return }
-        val hardware = Regex("(?i)torch|alarm|battery|wifi|bluetooth|volume|brightness|camera|photo|video|record|call|emergency|play|game|notification|copy|paste|translate|டார்ச்|அலாரம்|கேமரா")
-        if (LocalLlm.modelFile(c).exists() && !hardware.containsMatchIn(command)) {
+        // LLM is SLOW on phone: only for complex/unknown goals.
+        // Known/simple commands use the fast local planner below.
+        val known = Regex("(?i)torch|alarm|battery|wifi|bluetooth|volume|brightness|camera|photo|video|record|call|emergency|play|game|notification|copy|paste|translate|open|launch|send|message|type|write|go to|go into|select|tap|click|search|scroll|next|like|back|home|what is on|டார்ச்|அலாரம்|கேமரா|திற|அனுப்பு")
+        val complex = Regex("(?i)figure out|do it yourself|manage|somehow|book|order|find me|plan|எப்படியாவது").containsMatchIn(command) ||
+            (!known.containsMatchIn(command) && command.trim().split(Regex("\\s+")).size >= 5)
+        if (complex && LocalLlm.modelFile(c).exists()) {
+            Prefs.log(c, "Brain decision: complex goal -> local LLM")
             LocalLlm.run(c, command, speak, fallback); return
         }
         // Split compound command into sub-goals.

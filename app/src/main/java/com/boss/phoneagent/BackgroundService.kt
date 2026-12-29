@@ -254,7 +254,7 @@ class BackgroundService : Service() {
         verifying = true
         stopRecognizer()
         OrbOverlay.show(this) // silent cue: keep speaking for the voice check
-        VoicePrint.verify(this, 1.6, thresholdOffset = -0.12f) { name, score ->
+        VoicePrint.verify(this, 1.2, thresholdOffset = -0.12f) { name, score ->
             verifying = false
             // score<0 = silent sample (user said wake then stopped):
             // phrase alone accepts, else hey never runs. Clear other
@@ -265,7 +265,7 @@ class BackgroundService : Service() {
             } else {
                 Prefs.log(this, "Wake rejected: other voice score=${"%.2f".format(score)}")
                 OrbOverlay.hide()
-                scheduleRestart(1200)
+                scheduleRestart(500)
             }
         }
     }
@@ -283,7 +283,7 @@ class BackgroundService : Service() {
         } else {
             speak(if (tamil) "சொல்லுங்கள்" else "Tell me")
             OrbOverlay.state = OrbOverlay.LISTENING
-            scheduleRestart(800)
+            scheduleRestart(350)
         }
     }
 
@@ -312,7 +312,7 @@ class BackgroundService : Service() {
             executing = false
             // Resume listening only after the reply; listen() also
             // waits while TTS is speaking.
-            if (sessionActive) scheduleRestart(350)
+            if (sessionActive) scheduleRestart(120)
         }
         // Safety: never let a missing callback wedge the session.
         handler.removeCallbacks(safety)
@@ -377,11 +377,11 @@ class BackgroundService : Service() {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             // Longer windows in command mode so the command is not cut off.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (commandMode) 650L else 700L)
+                if (commandMode) 500L else 550L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (commandMode) 400L else 500L)
+                if (commandMode) 300L else 350L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                if (commandMode) 400L else 500L)
+                if (commandMode) 300L else 350L)
             putExtra("android.speech.extra.SUPPRESS_BEEP", true)
             if (Build.VERSION.SDK_INT >= 33) {
                 val words = arrayListOf("Hey Nilara")
@@ -405,7 +405,7 @@ class BackgroundService : Service() {
                 // resume itself after the reply. Otherwise pause
                 // between silent wake cycles (low duty cycle).
                 if (!verifying && !executing)
-                    scheduleRestart(if (awaitingCommand) 300 else 1200)
+                    scheduleRestart(if (awaitingCommand) 150 else 400)
             }
             override fun onError(error: Int) {
                 BeepSilencer.mute(this@BackgroundService, 700) // error beep
@@ -428,7 +428,7 @@ class BackgroundService : Service() {
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1500L
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                        if (awaitingCommand) 500L else 2500L
+                        if (awaitingCommand) 250L else 800L
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> 10000L
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT,

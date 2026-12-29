@@ -54,6 +54,12 @@ object CommandEngine {
             .any { cmd == it || cmd.startsWith("$it ") } ||
             // System / shade / play / on-screen select: local NOW,
             // next-second perform, never brain delay or Google search.
+            // Simple known commands: local NOW, never LLM/brain delay.
+            // Compound ("...then...") still goes to the brain planner.
+            (listOf(" then ","aprom","அப்புறம்","and then").none { it in cmd } &&
+             listOf("open ","launch ","send ","message ","type ","write ","go to ","go into ",
+                "search ","copy","paste","read","what is on","alarm","torch","call ",
+                "திற","அனுப்பு","எழுது").any { cmd.startsWith(it) || it in cmd }) ||
             listOf("wifi","wi-fi","bluetooth","notification","quick settings",
                 "airplane","hotspot","mobile data","do not disturb","rotation",
                 "volume","brightness","recents","split screen","screenshot",
