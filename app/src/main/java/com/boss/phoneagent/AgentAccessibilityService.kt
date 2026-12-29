@@ -498,6 +498,7 @@ class AgentAccessibilityService : AccessibilityService() {
         playing = true; playMode = mode; chessMoveIndex = 0
         carCycle = 0; carSteerDir = 0; carControls = null
         if (mode == "chess") ChessBrain.reset()
+        beginCoach(mode)
         playPackage = foregroundPackage()
         Prefs.log(this, "Play start mode=$mode pkg=$playPackage")
         // FIRST move NOW (was: speak, wait seconds, maybe nothing).
@@ -515,6 +516,53 @@ class AgentAccessibilityService : AccessibilityService() {
     fun stopPlaying() {
         playing = false; playRunnable?.let { handler.removeCallbacks(it) }
         chessPending = null; chessAwaitingOpponent = false
+    }
+
+    // ---- Game coach watch mode: user plays, Nilara observes ----
+    private var watchRunnable: Runnable? = null
+    fun startWatching(mode: String): Boolean {
+        stopPlaying()
+        if (foregroundPackage() == packageName) return false
+        beginCoach(mode)
+        return true
+    }
+    /** Coach also records when Nilara itself plays, so "result
+     *  sollu" works after either kind of game. */
+    fun beginCoach(mode: String) {
+        stopWatching()
+        val els = analyze()
+        val userWhite = if (mode == "chess") deriveBoard(els).userWhite else true
+        GameCoach.start(mode, foregroundPackage(), userWhite)
+        Prefs.log(this, "Coach watching mode=$mode pkg=${foregroundPackage()}")
+        val r = object : Runnable {
+            override fun run() {
+                if (!GameCoach.watching) return
+                val fg = foregroundPackage()
+                if (fg.isNotBlank() && fg != packageName) {
+                    val now = analyze()
+                    val board = if (mode == "chess") {
+                        val map = deriveBoard(now)
+                        // Snapshot model, sync actual, restore model:
+                        // watching must not disturb play state.
+                        val saved = ChessBrain.board.copyOf()
+                        val ok = syncChessBoard(now, map)
+                        val synced = if (ok) ChessBrain.board.copyOf() else null
+                        ChessBrain.board = saved
+                        synced
+                    } else null
+                    GameCoach.observe(
+                        now.map { it.label }.filter { it.isNotBlank() }, board)
+                }
+                handler.postDelayed(this, if (mode == "chess") 1500 else 1000)
+            }
+        }
+        watchRunnable = r
+        handler.post(r)
+    }
+    fun stopWatching() {
+        GameCoach.stop()
+        watchRunnable?.let { handler.removeCallbacks(it) }
+        watchRunnable = null
     }
     private fun schedulePlay() {
         if (!playing) return

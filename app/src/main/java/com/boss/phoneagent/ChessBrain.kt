@@ -542,6 +542,23 @@ object ChessBrain {
     /** After the opponent's reply is seen on screen (but its move
      *  cannot be read), commit the predicted best reply so the model
      *  stays plausible. Never called before the reply happens. */
+    /** Best move for an arbitrary position (coach: "better was...").
+     *  Restores live state afterwards. */
+    fun analysePosition(pos: IntArray, white: Boolean): Pair<String, String>? {
+        val savedBoard = board; val savedTurn = whiteToMove
+        val savedCastle = castling; val savedEp = epSquare
+        val savedHistory = history.toList()
+        board = pos.copyOf(); whiteToMove = white
+        castling = 0; epSquare = -1
+        history.clear(); history += "coach" // no opening book here
+        val m = try { bestMove(3) } catch (_: Exception) { null }
+        val out = m?.let { it.uci() to lastReason }
+        board = savedBoard; whiteToMove = savedTurn
+        castling = savedCastle; epSquare = savedEp
+        history.clear(); history.addAll(savedHistory)
+        return out
+    }
+
     fun predictOpponentAndCommit(opponentWhite: Boolean) {
         whiteToMove = opponentWhite
         val reply = bestMove(2)

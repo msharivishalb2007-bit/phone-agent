@@ -98,7 +98,10 @@ object CommandEngine {
             "paatu" to "song", "padam" to "movie",
             "azhuthu" to "tap", "amukku" to "tap", "thodu" to "tap",
             "therndhedu" to "select", "eduthukko" to "select",
-            "save pannu" to "save", "like pannu" to "like")
+            "save pannu" to "save", "like pannu" to "like",
+            "thappu" to "mistake", "thappugal" to "mistakes",
+            "pannen" to "did", "panniten" to "did", "pannina" to "did",
+            "naa" to "i", "naan" to "i", "enoda" to "my", "en" to "my")
         for ((k, v) in map) c = c.replace(" $k ", " $v ")
         return c.trim().replace(Regex(" +"), " ")
     }
@@ -122,7 +125,7 @@ object CommandEngine {
                 "volume","brightness","recents","split screen","screenshot",
                 "lock screen","play","select","tap","click","long press",
                 "like","comment","repost","save","share","heart","bookmark",
-                "game","chess","checkmate","விளையாட்டு","சதுரங்கம்",
+                "game","chess","checkmate","result","mistake","analyse","analyze","watch","விளையாட்டு","சதுரங்கம்",
                 "லைக்","கமெண்ட்","சேமி",
                 "swipe","zoom","pinch","drag","வைஃபை","புளூடூத்","அறிவிப்பு",
                 "விளையாடு","தேர்ந்தெடு","அழுத்து").any { it in cmd }
@@ -341,6 +344,36 @@ object CommandEngine {
                 val el = hand?.findBest("search", allowEditable = true, minScore = 55)
                 if (el != null) { hand!!.tapElement(el); r("தேடலைத் திறந்தேன்", "Opened search") }
                 else r("இந்தச் செயலியில் தேடல் இல்லை", "No search in this app")
+            }
+            // Game coach result: "result sollu", "naa enna thappu
+            // pannen", "mistakes sollu", "analysis sollu".
+            listOf("result", "mistake", "analysis", "analyse sollu",
+                   "enna thappu", "what did i do wrong", "epdi velanden",
+                   "how did i play").any { it in cmd } &&
+                listOf("tell", "sollu", "what", "how", "result", "mistake",
+                       "analysis").any { it in cmd } -> {
+                GameCoach.mindmap().forEach { Prefs.log(c, it) }
+                speak(GameCoach.spokenSummary())
+            }
+            // Watch mode: user plays, Nilara observes. "game paaru",
+            // "watch game", "game analyse pannu", "en game paaru".
+            (listOf("watch", "analyse", "analyze", "paaru").any { it in cmd } &&
+                listOf("game", "chess", "car", "racing", "play").any { it in cmd }) -> {
+                if (hand == null) needAccess(::r)
+                else {
+                    val mode = when {
+                        listOf("chess", "checkmate").any { it in cmd } ||
+                            hand.foregroundPackage().contains("chess") ||
+                            hand.foregroundPackage().contains("checkmate") -> "chess"
+                        listOf("car", "racing", "buggy").any { it in cmd } -> "car"
+                        listOf("runner", "subway").any { it in cmd } -> "runner"
+                        else -> "game"
+                    }
+                    if (hand.startWatching(mode))
+                        r("சரி, நீங்கள் விளையாடுங்கள், நான் பார்க்கிறேன். முடிந்ததும் 'result sollu' கேளுங்கள்",
+                          "Ok, you play, I will watch. Ask 'result sollu' after")
+                    else r("முதலில் game திறங்கள்", "Open the game first")
+                }
             }
             listOf("stop playing", "stop game", "விளையாடுவதை நிறுத்து").any { it in cmd } -> {
                 hand?.stopPlaying(); r("விளையாடுவதை நிறுத்தினேன்", "Stopped playing")
@@ -922,7 +955,7 @@ object CommandEngine {
         // sample game opened over Chess). Own package is already
         // excluded from installedApps.
         val namedQuery = norm(cmd).split(" ").filter { it !in setOf(
-            "play","game","chess","checkmate","car","racing","race","runner",
+            "play","game","chess","checkmate","result","mistake","analyse","analyze","watch","car","racing","race","runner",
             "விளையாடு","விளையாட்டு","சதுரங்கம்","pannu","panu","do","please","open") }
             .joinToString(" ")
         val named = if (namedQuery.isBlank()) null else installedApps(c)
