@@ -2,12 +2,20 @@ package com.boss.phoneagent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import kotlin.random.Random
 
 class AgentAccessibilityService : AccessibilityService() {
@@ -103,6 +111,56 @@ class AgentAccessibilityService : AccessibilityService() {
     fun splitScreen() = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
     fun lockScreen() = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
     fun screenshot() = performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+
+    /**
+     * Capture the current screen to a shareable PNG in cache (API 30+,
+     * needs canTakeScreenshot in the service config). Callback on main
+     * thread with a FileProvider Uri, or null on failure. This is what
+     * makes "screenshot send to X on WhatsApp" actually sendable: the
+     * global-action screenshot only lands in the gallery, which the app
+     * cannot read back without media permission.
+     */
+    fun captureScreenshotPng(onDone: (Uri?) -> Unit) {
+        if (Build.VERSION.SDK_INT < 30) {
+            Prefs.log(this, "Screenshot capture needs Android 11+")
+            onDone(null); return
+        }
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY,
+                Executors.newSingleThreadExecutor(),
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val uri = try {
+                            val bmp = Bitmap.wrapHardwareBuffer(
+                                result.hardwareBuffer, result.colorSpace)
+                            result.hardwareBuffer.close()
+                            if (bmp == null) null else {
+                                val soft = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                                val file = File(cacheDir, "nilara-screenshot.png")
+                                FileOutputStream(file).use {
+                                    soft.compress(Bitmap.CompressFormat.PNG, 100, it)
+                                }
+                                FileProvider.getUriForFile(
+                                    this@AgentAccessibilityService,
+                                    "$packageName.fileprovider", file)
+                            }
+                        } catch (e: Exception) {
+                            Prefs.log(this@AgentAccessibilityService,
+                                "Screenshot save failed: ${e.message}"); null
+                        }
+                        handler.post { onDone(uri) }
+                    }
+                    override fun onFailure(errorCode: Int) {
+                        Prefs.log(this@AgentAccessibilityService,
+                            "Screenshot capture failed code=$errorCode")
+                        handler.post { onDone(null) }
+                    }
+                })
+        } catch (e: Exception) {
+            Prefs.log(this, "Screenshot capture exception: ${e.message}")
+            onDone(null)
+        }
+    }
     fun dismissShade() = performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
 
     fun longPress(x: Float, y: Float): Boolean {

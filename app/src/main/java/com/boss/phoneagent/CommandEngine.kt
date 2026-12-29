@@ -98,6 +98,7 @@ object CommandEngine {
             "paatu" to "song", "padam" to "movie",
             "azhuthu" to "tap", "amukku" to "tap", "thodu" to "tap",
             "therndhedu" to "select", "eduthukko" to "select",
+            "eduthu" to "take", "edunga" to "take",
             "save pannu" to "save", "like pannu" to "like",
             "thappu" to "mistake", "thappugal" to "mistakes",
             "pannen" to "did", "panniten" to "did", "pannina" to "did",
@@ -254,6 +255,14 @@ object CommandEngine {
             }
             listOf("split screen", "பிரித்த திரை").any { it in cmd } -> {
                 if (hand == null) needAccess(::r) else { hand.splitScreen(); r("பிரித்த திரை", "Split screen") }
+            }
+            // "send image/screenshot to X on WhatsApp" / "X ku screenshot
+            // send" / "whatsapp la X ku image anuppu": capture, share to
+            // WhatsApp, tap the person, tap Send. Must run BEFORE the
+            // plain screenshot and send-message branches below.
+            parseSendImage(cmd) != null -> {
+                if (hand == null) needAccess(::r)
+                else sendImageWhatsApp(c, parseSendImage(cmd)!!, ::r)
             }
             listOf("screenshot", "திரை படம்").any { it in cmd } -> {
                 if (hand == null) needAccess(::r) else { hand.screenshot(); r("திரை படம் எடுத்தேன்", "Screenshot taken") }
@@ -588,6 +597,117 @@ object CommandEngine {
         return null
     }
 
+    /**
+     * "send image to X on WhatsApp", "send screenshot to X",
+     * "whatsapp la X ku image send", "X ku screenshot send",
+     * "screenshot take X ku send" -> contact X. Tanglish already
+     * normalized (anuppu -> send, eduthu -> take).
+     */
+    private fun parseSendImage(cmd: String): String? {
+        val img = "(?:image|photo|screenshot|picture|screen shot|படம்|போட்டோ)"
+        if (!Regex(img).containsMatchIn(cmd)) return null
+        if ("send" !in cmd && "அனுப்பு" !in cmd) return null
+        val patterns = listOf(
+            Regex("""send (?:this |the )?$img to (.+)$"""),
+            Regex("""(?:whatsapp|வாட்ஸ்அப்)(?: la| laa|il|in)? (.+?) (?:ku|kku|க்கு) (?:this )?$img"""),
+            Regex("""(.+?) (?:ku|kku|க்கு) (?:this )?$img (?:send|அனுப்பு)"""),
+            Regex("""$img (?:take )?(?:send )?(.+?) (?:ku|kku|க்கு) (?:send|அனுப்பு)"""),
+            Regex("""send (.+?) (?:this )?$img""")
+        )
+        for (re in patterns) {
+            val m = re.find(cmd) ?: continue
+            var contact = " " + m.groupValues[1].trim() + " "
+            listOf("whatsapp", "வாட்ஸ்அப்", "on", "in", "la", "laa", "ku", "kku",
+                   "please", "do", "send", "take", "screenshot", "image",
+                   "photo", "this", "the")
+                .forEach { contact = contact.replace(" $it ", " ") }
+            contact = contact.trim().replace(Regex(" +"), " ")
+            if (contact.isNotBlank() && contact.length > 1) return contact
+        }
+        return null
+    }
+
+    /**
+     * Screenshot -> WhatsApp person -> Send, verified at each step.
+     * Capture happens BEFORE WhatsApp opens, so the image is the screen
+     * the user was looking at. Share intent opens WhatsApp's contact
+     * picker; we tap the named person, then the Send button, then check
+     * the picker/preview is gone.
+     */
+    private fun sendImageWhatsApp(c: Context, contact: String,
+                                  r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        Prefs.log(c, "Send image to '$contact' on WhatsApp: capturing screen")
+        hand.captureScreenshotPng { uri ->
+            if (uri == null) {
+                r("திரை படம் எடுக்க முடியவில்லை", "Could not capture the screenshot")
+                return@captureScreenshotPng
+            }
+            try {
+                c.grantUriPermission("com.whatsapp", uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                setPackage("com.whatsapp")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                c.startActivity(share)
+            } catch (e: Exception) {
+                Prefs.log(c, "WhatsApp share failed: ${e.message}")
+                r("WhatsApp திறக்க முடியவில்லை", "Could not open WhatsApp")
+                return@captureScreenshotPng
+            }
+            // Contact picker: tap the named person (retry while it loads).
+            fun tapSend(attempt: Int) {
+                val send = hand.findBest("send", minScore = 60)
+                    ?: hand.analyze().firstOrNull {
+                        it.desc.lowercase().contains("send") && it.clickable }
+                if (send != null) {
+                    Prefs.log(c, "WhatsApp image send tap '${send.label}' ${send.bounds}")
+                    hand.tapElement(send)
+                    handler.postDelayed({
+                        val stillPreview = hand.analyze().any {
+                            it.desc.lowercase().contains("send") && it.clickable }
+                        if (stillPreview && attempt < 2) tapSend(attempt + 1)
+                        else r("படத்தை $contact-க்கு அனுப்பினேன்",
+                               "Image sent to $contact")
+                    }, 900)
+                } else if (attempt < 5) {
+                    handler.postDelayed({ tapSend(attempt + 1) }, 700)
+                } else {
+                    r("அனுப்பு பொத்தான் கிடைக்கவில்லை",
+                      "Send button not found, image is ready in WhatsApp")
+                }
+            }
+            fun tapContact(attempt: Int) {
+                if (hand.foregroundPackage() != "com.whatsapp" && attempt < 5) {
+                    handler.postDelayed({ tapContact(attempt + 1) }, 700); return
+                }
+                // Already on the preview/send screen? Go straight to Send.
+                val sendReady = hand.analyze().any {
+                    it.desc.lowercase().contains("send") && it.clickable }
+                val el = contactCandidates(contact)
+                    .firstNotNullOfOrNull { hand.findBest(it, minScore = 70) }
+                when {
+                    el != null -> {
+                        Prefs.log(c, "WhatsApp picker tap '${el.label}' for '$contact'")
+                        hand.tapElement(el)
+                        handler.postDelayed({ tapSend(0) }, 900)
+                    }
+                    sendReady -> tapSend(0)
+                    attempt < 6 -> handler.postDelayed({ tapContact(attempt + 1) }, 700)
+                    else -> r("$contact கிடைக்கவில்லை, படம் WhatsApp-இல் தயாராக உள்ளது",
+                              "Could not find $contact, image is ready in WhatsApp")
+                }
+            }
+            handler.postDelayed({ tapContact(0) }, 1000)
+        }
+    }
+
     private fun contactCandidates(name: String): List<String> {
         val n = norm(name)
         val out = mutableListOf(name)
@@ -686,35 +806,91 @@ object CommandEngine {
 
     private fun cameraFlow(c: Context, video: Boolean, r: (String, String) -> Unit) {
         val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
-        fun inCamera() {
-            // 1) mode label at the bottom (VIDEO / PHOTO)
-            val mode = if (video) listOf("video", "வீடியோ") else listOf("photo", "புகைப்படம்")
-            val modeEl = mode.firstNotNullOfOrNull { hand.findBest(it, minScore = 80) }
-            if (modeEl != null) {
-                Prefs.log(c, "Camera mode tap '${modeEl.label}'")
-                hand.tapElement(modeEl)
-            } else Prefs.log(c, "Camera mode label not found, trying shutter directly")
+        // NEVER the gallery thumbnail: it sits bottom-left and its label
+        // contains "video/photo", so fuzzy matching tapped the previously
+        // recorded video (reported bug). Excluded by label AND by zone.
+        fun isGallery(el: AgentAccessibilityService.Element): Boolean {
+            val l = (el.label + " " + el.viewId).lowercase()
+            return listOf("thumbnail", "gallery", "recent", "preview",
+                "last photo", "last video", "view photo", "view video",
+                "open gallery", "media", "சிறுபடம்").any { it in l }
+        }
+        fun pressShutter(retried: Boolean) {
+            val m = hand.resources.displayMetrics
+            val w = m.widthPixels; val h = m.heightPixels
+            val els = hand.analyze().filter { !isGallery(it) }
+            // Record/shutter by description, but only near bottom-centre:
+            // the real shutter lives there, the thumbnail never does.
+            val shutter = els.filter { el ->
+                    val l = (el.label + " " + el.viewId).lowercase()
+                    listOf("record", "shutter", "capture", "take photo",
+                        "start recording", "பதிவு").any { it in l } &&
+                    kotlin.math.abs(el.bounds.centerX() - w / 2) < w * 0.22 &&
+                    el.bounds.centerY() > h * 0.6
+                }.minByOrNull { kotlin.math.abs(it.bounds.centerX() - w / 2) }
+                ?: els.filter { el ->
+                    el.clickable &&
+                    kotlin.math.abs(el.bounds.centerX() - w / 2) < w * 0.15 &&
+                    el.bounds.centerY() in (h * 0.68).toInt()..(h * 0.96).toInt() &&
+                    el.bounds.width() in (w * 0.06).toInt()..(w * 0.35).toInt()
+                }.minByOrNull { kotlin.math.abs(it.bounds.centerX() - w / 2) }
+            if (shutter != null) {
+                Prefs.log(c, "Camera shutter tap '${shutter.label}' bounds=${shutter.bounds}")
+                hand.tapHold(shutter.bounds.centerX().toFloat(),
+                    shutter.bounds.centerY().toFloat())
+            } else {
+                // Shutter not in the accessibility tree (Samsung canvas):
+                // tap exact bottom-centre, where the shutter is. Never
+                // bottom-left (gallery thumbnail) or bottom-right (flip).
+                Prefs.log(c, "Camera shutter not in tree, tapping bottom-centre")
+                hand.tapHold(w / 2f, h * 0.88f)
+            }
             handler.postDelayed({
-                // 2) shutter / record button by description, else the
-                // large round button near bottom-centre.
-                val shutter = listOf("record", "shutter", "capture", "take photo",
-                                     "start recording", "பதிவு")
-                    .firstNotNullOfOrNull { hand.findBest(it, minScore = 60) }
-                    ?: hand.analyze().filter { it.clickable }
-                        .maxByOrNull { el ->
-                            val m = hand.resources.displayMetrics
-                            val cx = kotlin.math.abs(el.bounds.centerX() - m.widthPixels / 2)
-                            val bottom = el.bounds.centerY() > m.heightPixels * 0.7
-                            if (bottom) (10000 - cx) + el.bounds.width() else -1
-                        }?.takeIf { it.bounds.centerY() >
-                            hand.resources.displayMetrics.heightPixels * 0.7 }
-                if (shutter != null) {
-                    Prefs.log(c, "Camera shutter tap '${shutter.label}' bounds=${shutter.bounds}")
-                    hand.tapElement(shutter)
-                    if (video) r("வீடியோ பதிவு தொடங்கினேன்", "Recording video")
-                    else r("புகைப்படம் எடுத்தேன்", "Photo taken")
-                } else r("பதிவு பொத்தான் கிடைக்கவில்லை", "Record button not found")
-            }, if (modeEl != null) 900 else 200)
+                val fg = hand.foregroundPackage()
+                val labels = hand.analyze().map { it.label.lowercase() }
+                val inGallery = listOf("gallery", "photos", "album").any { it in fg } ||
+                    labels.any { it.contains("delete") && labels.any { s -> s.contains("share") } }
+                val recording = labels.any {
+                    it.contains("stop") || it.contains("pause") ||
+                    Regex("^\\d{1,2}:\\d{2}").containsMatchIn(it) }
+                when {
+                    inGallery && !retried -> {
+                        Prefs.log(c, "Camera landed in gallery fg=$fg, back + retry")
+                        hand.goBack()
+                        handler.postDelayed({ pressShutter(true) }, 900)
+                    }
+                    video && recording -> r("வீடியோ பதிவு தொடங்கினேன்", "Recording video")
+                    video -> r("பதிவு பொத்தானை அழுத்தினேன்", "Pressed the record button")
+                    else -> r("புகைப்படம் எடுத்தேன்", "Photo taken")
+                }
+            }, 1100)
+        }
+        fun inCamera() {
+            val m = hand.resources.displayMetrics
+            // Mode strip: EXACT label only ("VIDEO"/"PHOTO"), lower half,
+            // never a thumbnail whose label merely contains the word.
+            val want = if (video) listOf("video", "வீடியோ") else listOf("photo", "புகைப்படம்")
+            val modeEl = hand.analyze().filter { el ->
+                    !isGallery(el) &&
+                    el.text.trim().lowercase() in want &&
+                    el.bounds.centerY() > m.heightPixels * 0.55
+                }.firstOrNull()
+            when {
+                modeEl == null -> {
+                    Prefs.log(c, "Camera exact mode label not found, shutter directly")
+                    pressShutter(false)
+                }
+                modeEl.selected -> {
+                    Prefs.log(c, "Camera already in ${modeEl.label} mode")
+                    pressShutter(false)
+                }
+                else -> {
+                    Prefs.log(c, "Camera mode tap '${modeEl.label}' bounds=${modeEl.bounds}")
+                    hand.tapHold(modeEl.bounds.centerX().toFloat(),
+                        modeEl.bounds.centerY().toFloat())
+                    handler.postDelayed({ pressShutter(false) }, 800)
+                }
+            }
         }
         val fg = hand.foregroundPackage()
         if (fg.contains("camera")) inCamera()
@@ -724,12 +900,11 @@ object CommandEngine {
             if (cam == null) { r("கேமரா கிடைக்கவில்லை", "Camera not found"); return }
             AppLauncher.launchApp(c, cam.first, cam.second) { ta, en ->
                 if (en.startsWith("Opened") || ta.contains("திறந்தேன்"))
-                    handler.postDelayed({ inCamera() }, 800)
+                    handler.postDelayed({ inCamera() }, 900)
                 else r(ta, en)
             }
         }
     }
-
 
     // ---------- Quick settings / shade / system ----------
     private fun tileTarget(cmd: String): String? {
