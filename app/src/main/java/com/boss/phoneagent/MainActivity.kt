@@ -294,7 +294,6 @@ class MainActivity : ComponentActivity() {
                 drawCircle(Color(0xFFD6FFFF), R * 0.09f, c)
                 drawCircle(Color.White, R * 0.035f, c)
             }
-            Text(if (listening) "●" else "🎙", fontSize = 30.sp, color = Color.White)
         }
     }
 
@@ -334,8 +333,8 @@ class MainActivity : ComponentActivity() {
                         Text("NILARA", color = Cyan, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                         Spacer(Modifier.height(22.dp))
                         val labels = listOf(t("முகப்பு", "Home"), t("அமர்வு", "Sessions"),
-                            t("அமைப்பு", "Settings"), t("பணிகள்", "Tasks"))
-                        val icons = listOf("◉", "▤", "⚙", "✓")
+                            t("அமைப்பு", "Settings"), t("வரலாறு", "History"))
+                        val icons = listOf("◉", "▤", "⚙", "◷")
                         labels.forEachIndexed { i, label ->
                             val sel = tab == i
                             Column(Modifier.width(58.dp).clip(RoundedCornerShape(12.dp))
@@ -368,7 +367,7 @@ class MainActivity : ComponentActivity() {
                                 0 -> HomeTab(::t, resumeTick) { tab = 2 }
                                 1 -> SessionsTab(::t)
                                 2 -> SettingsTab(::t, resumeTick)
-                                else -> TasksTab(::t)
+                                else -> HistoryTab(::t)
                             }
                         }
                     }
@@ -380,7 +379,7 @@ class MainActivity : ComponentActivity() {
     // ---------------- Home ----------------
     @Composable
     private fun HomeTab(t: (String, String) -> String, resumeTick: Int, goSettings: () -> Unit) {
-        var status by remember { mutableStateOf(t("மைக் அழுத்திப் பேசுங்கள்", "Tap the mic and speak")) }
+        var status by remember { mutableStateOf(t("வட்டத்தை அழுத்திப் பேசுங்கள்", "Tap the orb and speak")) }
         var listening by remember { mutableStateOf(false) }
         var typed by remember { mutableStateOf("") }
         val bgOn = remember(resumeTick) { background }
@@ -835,56 +834,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---------------- Tasks ----------------
+    // ---------------- History ----------------
     @Composable
-    private fun TasksTab(t: (String, String) -> String) {
+    private fun HistoryTab(t: (String, String) -> String) {
         var history by remember { mutableStateOf(Prefs.history(this)) }
-        var result by remember { mutableStateOf("") }
-        val tasks = listOf(
-            "📖" to (t("திரையைப் படி", "Read screen") to "read screen"),
-            "📋" to (t("முழு உரை நகலெடு", "Copy full text") to "copy full"),
-            "📌" to (t("ஒட்டு", "Paste") to "paste"),
-            "🔔" to (t("அறிவிப்புகள்", "Notifications") to "notification"),
-            "🔋" to (t("பேட்டரி", "Battery") to "battery"),
-            "🌐" to (t("மொழிபெயர்", "Translate") to "translate"),
-            "🎮" to (t("விளையாடு", "Play game") to "play"),
-            "⏹" to (t("விளையாட்டை நிறுத்து", "Stop playing") to "stop playing")
-        )
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 24.dp)) {
-            item {
-                SectionHeader(t("பணிகள்", "Tasks"),
-                    t("தொட்டால் உடனே செய்யும்", "Tap to run now"))
-                if (result.isNotBlank()) {
-                    Text(result, color = Cyan, fontSize = 14.sp)
-                    Spacer(Modifier.height(10.dp))
-                }
-                tasks.chunked(2).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        row.forEach { (icon, pair) ->
-                            val (label, cmd) = pair
-                            Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
-                                .background(Glass)
-                                .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
-                                .clickable {
-                                    CommandEngine.execute(this@MainActivity, cmd) {
-                                        result = it; speak(it)
-                                        history = Prefs.history(this@MainActivity)
-                                    }
-                                }.padding(16.dp)) {
-                                Column {
-                                    Text(icon, fontSize = 24.sp)
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(label, color = TextMain, fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
-            }
             item {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -892,12 +847,15 @@ class MainActivity : ComponentActivity() {
                             fontWeight = FontWeight.Bold, fontSize = 17.sp,
                             modifier = Modifier.weight(1f))
                         TextButton(onClick = {
+                            history = Prefs.history(this@MainActivity)
+                        }) { Text(t("புதுப்பி", "Refresh"), color = Cyan) }
+                        TextButton(onClick = {
                             Prefs.clearHistory(this@MainActivity); history = emptyList()
                         }) { Text(t("அழி", "Clear"), color = Cyan) }
                     }
                     if (history.isEmpty())
                         Text(t("வரலாறு இல்லை", "No history yet"), color = TextDim, fontSize = 12.sp)
-                    history.take(30).forEach { h ->
+                    history.take(100).forEach { h ->
                         Text(h, color = TextDim, fontSize = 12.sp,
                             modifier = Modifier.padding(vertical = 2.dp))
                     }
@@ -905,4 +863,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
 }
