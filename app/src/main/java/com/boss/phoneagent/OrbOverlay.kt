@@ -23,7 +23,7 @@ object OrbOverlay {
     private class Orb(c: Context) : View(c) {
         var t = 0f
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val colors = intArrayOf(0xFF53F4FF.toInt(), 0xFF087AAF.toInt(), 0xFF12B7DC.toInt())
+        private val colors = intArrayOf(0xFFFFFFFF.toInt(), 0xFF9A9A9A.toInt(), 0xFF2E2E2E.toInt())
 
         override fun onDraw(canvas: Canvas) {
             val d = resources.displayMetrics.density
@@ -43,13 +43,13 @@ object OrbOverlay {
             // orbital rings like reference (no rays)
             p.style = Paint.Style.STROKE; p.shader = null
             canvas.save(); canvas.rotate(t * 360f * speed, cx, cy)
-            p.color = 0xAA86F6FF.toInt(); p.strokeWidth = 1f * d
+            p.color = 0xAAFFFFFF.toInt(); p.strokeWidth = 1f * d
             for (deg in floatArrayOf(-30f, 35f, -65f, 15f)) {
                 canvas.save(); canvas.rotate(deg, cx, cy)
                 canvas.drawOval(cx - r * 1.25f, cy - r * 0.45f, cx + r * 1.25f, cy + r * 0.45f, p)
                 canvas.restore()
             }
-            p.color = 0x9939C9F3.toInt()
+            p.color = 0x99FFFFFF.toInt()
             for (i in 0 until 24) {
                 val a = Math.toRadians((i * 15).toDouble()); val rr = r * 1.55f
                 p.style = Paint.Style.FILL

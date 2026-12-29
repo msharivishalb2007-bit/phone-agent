@@ -14,6 +14,11 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
@@ -53,18 +58,18 @@ import com.boss.phoneagent.Prefs.wakeName
 
 // Premium dark glass theme (matches the design board): deep navy
 // gradient, violet-cyan accents, translucent glass cards.
-private val BgTop = Color(0xFF10283B)
-private val BgBottom = Color(0xFF050A13)
+private val BgTop = Color(0xFF000000)
+private val BgBottom = Color(0xFF000000)
 private val RedEdge = Color(0xFFFF2A3C)
-private val Panel = Color(0xFF0C1927)
-private val Violet = Color(0xFF087AAF)
-private val Cyan = Color(0xFF53F4FF)
+private val Panel = Color(0xFF0A0A0A)
+private val Violet = Color(0xFF262626)
+private val Cyan = Color(0xFFF5F5F5)
 private val Glass = Color(0x14FFFFFF)
 private val GlassStrong = Color(0x1FFFFFFF)
 private val GlassBorder = Color(0x2EFFFFFF)
-private val TextMain = Color(0xFFF4F6FF)
-private val TextDim = Color(0xFF92AEBF)
-private val Accent = Brush.linearGradient(listOf(Violet, Cyan))
+private val TextMain = Color(0xFFF5F5F5)
+private val TextDim = Color(0xFF9B9B9B)
+private val Accent = Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFE8E8E8)))
 
 class MainActivity : ComponentActivity() {
     private lateinit var tts: TextToSpeech
@@ -180,11 +185,11 @@ class MainActivity : ComponentActivity() {
         Box(
             Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(16.dp))
                 .background(if (enabled) Accent
-                    else Brush.linearGradient(listOf(Color(0xFF3A4066), Color(0xFF2A2F4D))))
+                    else Brush.linearGradient(listOf(Color(0xFF1C1C1C), Color(0xFF1C1C1C))))
                 .clickable(enabled = enabled) { onClick() }.padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(text, color = if (enabled) Color.White else TextDim,
+            Text(text, color = if (enabled) Color.Black else TextDim,
                 fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center)
         }
     }
@@ -193,9 +198,9 @@ class MainActivity : ComponentActivity() {
     private fun AgentSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
         Switch(checked = checked, onCheckedChange = onChange, enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White, checkedTrackColor = Violet,
-                checkedBorderColor = Violet, uncheckedThumbColor = TextDim,
-                uncheckedTrackColor = Color(0xFF232946), uncheckedBorderColor = GlassBorder))
+                checkedThumbColor = Color.Black, checkedTrackColor = Color.White,
+                checkedBorderColor = Color.White, uncheckedThumbColor = TextDim,
+                uncheckedTrackColor = Color(0xFF1C1C1C), uncheckedBorderColor = GlassBorder))
     }
 
     @Composable
@@ -241,7 +246,7 @@ class MainActivity : ComponentActivity() {
     private fun AppRow(label: String, trailing: @Composable () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(36.dp).clip(CircleShape).background(Accent),
+            Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF1C1C1C)).border(1.dp, Color(0xFF333333), CircleShape),
                 contentAlignment = Alignment.Center) {
                 Text(label.take(1).uppercase(), color = Color.White,
                     fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -254,45 +259,75 @@ class MainActivity : ComponentActivity() {
     }
 
 
-    /** Reference orb: cyan crystal core, orbit ellipses, dashed rings, RED edge shadow. */
+    /** Premium crystal orb: silver glass core, fine orbital detail, RED edge only accent. No mic centre. */
     @Composable
     private fun AuraOrb(listening: Boolean, onTap: () -> Unit) {
         val tr = rememberInfiniteTransition(label = "orb")
-        val rot by tr.animateFloat(0f, 360f, infiniteRepeatable(tween(if (listening) 6000 else 14000, easing = LinearEasing)), label = "rot")
-        val pulse by tr.animateFloat(0.96f, 1.05f, infiniteRepeatable(tween(if (listening) 700 else 1800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "pulse")
-        Box(Modifier.size(250.dp).clickable(enabled = !listening) { onTap() }, contentAlignment = Alignment.Center) {
+        val rot by tr.animateFloat(0f, 360f, infiniteRepeatable(tween(if (listening) 9000 else 22000, easing = LinearEasing)), label = "rot")
+        val pulse by tr.animateFloat(0.985f, 1.02f, infiniteRepeatable(tween(if (listening) 900 else 2600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "pulse")
+        Box(Modifier.size(270.dp).clickable(enabled = !listening) { onTap() }, contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
                 val c = center; val R = size.minDimension / 2f * pulse
-                // red edge shadow / glow (user requirement)
-                drawCircle(Color(0x66FF2A3C), R * 0.78f, c)
-                drawCircle(Color(0x33FF2A3C), R * 0.88f, c)
-                // outer rings like reference
-                drawCircle(Color(0x8039C9F3), R * 0.82f, c, style = Stroke(1.5f))
-                rotate(rot, c) {
-                    // dashed ring segments
-                    for (i in 0 until 36) {
-                        val a = Math.toRadians((i * 10).toDouble())
-                        val r1 = R * 0.90f
-                        drawCircle(Color(0xB339C9F3), 2.2f, Offset(c.x + (r1 * kotlin.math.cos(a)).toFloat(), c.y + (r1 * kotlin.math.sin(a)).toFloat()))
-                    }
-                    drawArc(Color(0x9939C9F3), -30f, 110f, false, Offset(c.x - R*0.97f, c.y - R*0.97f), Size(R*1.94f, R*1.94f), style = Stroke(2f, cap = StrokeCap.Round))
-                    drawArc(Color(0x66FF2A3C), 140f, 80f, false, Offset(c.x - R*0.97f, c.y - R*0.97f), Size(R*1.94f, R*1.94f), style = Stroke(2.5f, cap = StrokeCap.Round))
+                // soft red halo, layered for depth (no rays)
+                listOf(0.98f to 0x14FF2A3C, 0.88f to 0x22FF2A3C, 0.78f to 0x33FF2A3C).forEach { (f, col) ->
+                    drawCircle(Color(col), R * f, c)
                 }
-                // core radial cyan
-                drawCircle(Brush.radialGradient(listOf(Color(0xFFD5FFFF), Color(0xFF53F4FF), Color(0xFF087AAF), Color(0xFF063252), Color(0xFF12B7DC)), c, R * 0.68f), R * 0.68f, c)
-                // RED edge rim
-                drawCircle(RedEdge, R * 0.68f, c, style = Stroke(3.5f))
-                drawCircle(Color(0x88FF2A3C), R * 0.71f, c, style = Stroke(7f))
-                // orbit ellipses
+                // fine outer tick ring
+                rotate(rot * 0.35f, c) {
+                    for (i in 0 until 72) {
+                        val a = Math.toRadians((i * 5).toDouble())
+                        val long = i % 6 == 0
+                        val r1 = R * 0.94f; val r2 = R * (if (long) 0.985f else 0.965f)
+                        drawLine(Color(if (long) 0x99FFFFFF else 0x44FFFFFF),
+                            Offset(c.x + (r1 * kotlin.math.cos(a)).toFloat(), c.y + (r1 * kotlin.math.sin(a)).toFloat()),
+                            Offset(c.x + (r2 * kotlin.math.cos(a)).toFloat(), c.y + (r2 * kotlin.math.sin(a)).toFloat()),
+                            if (long) 1.6f else 1f)
+                    }
+                }
+                // hairline rings + arcs
+                drawCircle(Color(0x33FFFFFF), R * 0.90f, c, style = Stroke(1f))
+                drawCircle(Color(0x1FFFFFFF), R * 0.84f, c, style = Stroke(1f))
+                rotate(-rot * 0.5f, c) {
+                    drawArc(Color(0xAAFFFFFF), -40f, 95f, false, Offset(c.x - R*0.90f, c.y - R*0.90f), Size(R*1.80f, R*1.80f), style = Stroke(2f, cap = StrokeCap.Round))
+                    drawArc(Color(0x99FF2A3C), 150f, 70f, false, Offset(c.x - R*0.90f, c.y - R*0.90f), Size(R*1.80f, R*1.80f), style = Stroke(2.5f, cap = StrokeCap.Round))
+                    // orbiting satellite dots
+                    listOf(0.90f to 20.0, 0.84f to 200.0).forEach { (rf, deg) ->
+                        val a = Math.toRadians(deg); val rr = R * rf
+                        val pos = Offset(c.x + (rr * kotlin.math.cos(a)).toFloat(), c.y + (rr * kotlin.math.sin(a)).toFloat())
+                        drawCircle(Color(0x33FFFFFF), 7f, pos); drawCircle(Color.White, 2.6f, pos)
+                    }
+                }
+                // crystal core: offset-lit silver glass with deep base
+                val coreR = R * 0.66f
+                drawCircle(Brush.radialGradient(
+                    listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9), Color(0xFF8A8A8A), Color(0xFF2E2E2E), Color(0xFF0A0A0A)),
+                    Offset(c.x - coreR * 0.35f, c.y - coreR * 0.40f), coreR * 1.55f), coreR, c)
+                // inner latitude / longitude detail
+                listOf(0.82f, 0.55f, 0.28f).forEach { f ->
+                    drawOval(Color(0x2EFFFFFF), Offset(c.x - coreR, c.y - coreR * f), Size(coreR * 2, coreR * 2 * f), style = Stroke(1f))
+                    drawOval(Color(0x24FFFFFF), Offset(c.x - coreR * f, c.y - coreR), Size(coreR * 2 * f, coreR * 2), style = Stroke(1f))
+                }
+                // glass specular highlight
+                rotate(-28f, c) {
+                    drawOval(Brush.radialGradient(listOf(Color(0xCCFFFFFF), Color(0x00FFFFFF)),
+                        Offset(c.x - coreR * 0.38f, c.y - coreR * 0.52f), coreR * 0.55f),
+                        Offset(c.x - coreR * 0.78f, c.y - coreR * 0.82f), Size(coreR * 0.85f, coreR * 0.55f))
+                }
+                // bottom depth shade
+                drawArc(Color(0x66000000), 25f, 130f, false, Offset(c.x - coreR, c.y - coreR), Size(coreR*2, coreR*2), style = Stroke(coreR * 0.16f, cap = StrokeCap.Round))
+                // RED edge rim + shadow
+                drawCircle(Color(0x55FF2A3C), coreR + 3f, c, style = Stroke(8f))
+                drawCircle(RedEdge, coreR, c, style = Stroke(2.5f))
+                // fine orbital ellipses over core
                 rotate(rot * 0.6f, c) {
-                    listOf(-30f, 35f, -65f, 15f, 80f).forEach { deg ->
+                    listOf(-30f, 35f, -65f, 15f, 80f).forEachIndexed { i, deg ->
                         rotate(deg, c) {
-                            drawOval(Color(0xA686F6FF), Offset(c.x - R*0.60f, c.y - R*0.22f), Size(R*1.20f, R*0.44f), style = Stroke(1.2f))
+                            drawOval(Color(if (i == 0) 0x99FFFFFF else 0x55FFFFFF),
+                                Offset(c.x - R*0.62f, c.y - R*0.23f), Size(R*1.24f, R*0.46f),
+                                style = Stroke(if (i == 0) 1.4f else 1f))
                         }
                     }
                 }
-                drawCircle(Color(0xFFD6FFFF), R * 0.09f, c)
-                drawCircle(Color.White, R * 0.035f, c)
             }
         }
     }
@@ -309,66 +344,116 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AppUi() {
         var tab by remember { mutableIntStateOf(0) }
+        var drawerOpen by remember { mutableStateOf(false) }
         var isTamil by remember { mutableStateOf(tamil) }
         fun t(ta: String, en: String) = if (isTamil) ta else en
         val scheme = darkColorScheme(
-            primary = Cyan, secondary = Cyan, background = BgBottom,
+            primary = Color.White, secondary = Color.White, background = Color.Black,
             surface = Panel, onBackground = TextMain, onSurface = TextMain)
         MaterialTheme(colorScheme = scheme) {
-            Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(BgTop, BgBottom)))) {
-                // faint grid like reference
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                // space background: pure black, subtle stars with depth, faint vignette
                 Canvas(Modifier.fillMaxSize()) {
-                    val step = 32.dp.toPx()
-                    var x = 0f; while (x < size.width) { drawLine(Color(0x174CA8C9), Offset(x,0f), Offset(x,size.height), 1f); x += step }
-                    var y = 0f; while (y < size.height) { drawLine(Color(0x174CA8C9), Offset(0f,y), Offset(size.width,y), 1f); y += step }
+                    drawRect(Brush.radialGradient(
+                        listOf(Color(0xFF0B0B0D), Color.Black),
+                        Offset(size.width * 0.5f, size.height * 0.32f), size.maxDimension * 0.75f))
+                    var seed = 1234567L
+                    fun rnd(): Float { seed = (seed * 6364136223846793005L + 1442695040888963407L); return ((seed ushr 33) % 10000) / 10000f }
+                    repeat(170) {
+                        val x = rnd() * size.width; val y = rnd() * size.height
+                        val depth = rnd()
+                        val r = 0.6f + depth * 1.7f
+                        val alpha = (0.10f + depth * 0.55f)
+                        drawCircle(Color.White.copy(alpha = alpha * 0.25f), r * 2.6f, Offset(x, y))
+                        drawCircle(Color.White.copy(alpha = alpha), r, Offset(x, y))
+                    }
+                    // a few brighter stars with cross sparkle
+                    repeat(9) {
+                        val x = rnd() * size.width; val y = rnd() * size.height; val len = 5f + rnd() * 7f
+                        drawLine(Color(0x66FFFFFF), Offset(x - len, y), Offset(x + len, y), 1f)
+                        drawLine(Color(0x66FFFFFF), Offset(x, y - len), Offset(x, y + len), 1f)
+                        drawCircle(Color.White, 1.6f, Offset(x, y))
+                    }
                 }
-                Row(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                    // SIDE options rail (reference workspace sidebar, Android-sized)
-                    Column(Modifier.width(68.dp).fillMaxHeight().background(Color(0x66070C16))
-                        .padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.size(40.dp).clip(CircleShape).border(2.dp, RedEdge, CircleShape)
-                            .background(Brush.radialGradient(listOf(Color(0xFF53F4FF), Color(0xFF063252)))),
-                            contentAlignment = Alignment.Center) { Text("N", color = Color.White, fontWeight = FontWeight.ExtraBold) }
-                        Spacer(Modifier.height(8.dp))
-                        Text("NILARA", color = Cyan, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                        Spacer(Modifier.height(22.dp))
-                        val labels = listOf(t("முகப்பு", "Home"), t("அமர்வு", "Sessions"),
-                            t("அமைப்பு", "Settings"), t("வரலாறு", "History"))
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                    .padding(horizontal = 18.dp)) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // hamburger: opens slide drawer like ChatGPT
+                        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF111111)).border(1.dp, Color(0xFF2A2A2A), RoundedCornerShape(12.dp))
+                            .clickable { drawerOpen = true }, contentAlignment = Alignment.Center) {
+                            Text("☰", color = TextMain, fontSize = 18.sp)
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("NILARA", color = TextMain, fontSize = 11.sp, letterSpacing = 3.sp, fontWeight = FontWeight.Bold)
+                            Text(t("குரல் இடைமுகம்", "Voice interface"), color = TextDim, fontSize = 13.sp)
+                        }
+                        Text("● " + t("இணைக்கப்பட்டது", "Connected"), color = TextDim, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.weight(1f)) {
+                        when (tab) {
+                            0 -> HomeTab(::t, resumeTick) { tab = 2 }
+                            1 -> SessionsTab(::t)
+                            2 -> SettingsTab(::t, resumeTick)
+                            else -> HistoryTab(::t)
+                        }
+                    }
+                }
+                // scrim
+                AnimatedVisibility(drawerOpen, enter = fadeIn(), exit = fadeOut()) {
+                    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable { drawerOpen = false })
+                }
+                // slide drawer (show / hide)
+                AnimatedVisibility(drawerOpen,
+                    enter = slideInHorizontally { -it } + fadeIn(),
+                    exit = slideOutHorizontally { -it } + fadeOut()) {
+                    Column(Modifier.width(264.dp).fillMaxHeight().background(Color(0xFF0A0A0A))
+                        .border(1.dp, Color(0xFF222222))
+                        .statusBarsPadding().navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(38.dp).clip(CircleShape).border(1.5.dp, RedEdge, CircleShape)
+                                .background(Brush.radialGradient(listOf(Color(0xFFD9D9D9), Color(0xFF1A1A1A)))),
+                                contentAlignment = Alignment.Center) {
+                                Text("N", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Nilara", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                Text(t("குரல் உதவியாளர்", "Voice assistant"), color = TextDim, fontSize = 12.sp)
+                            }
+                            Text("✕", color = TextDim, fontSize = 17.sp,
+                                modifier = Modifier.clickable { drawerOpen = false }.padding(6.dp))
+                        }
+                        Spacer(Modifier.height(26.dp))
+                        val labels = listOf(t("முகப்பு", "Home"), t("அமர்வுகள்", "Sessions"),
+                            t("அமைப்புகள்", "Settings"), t("வரலாறு", "History"))
                         val icons = listOf("◉", "▤", "⚙", "◷")
                         labels.forEachIndexed { i, label ->
                             val sel = tab == i
-                            Column(Modifier.width(58.dp).clip(RoundedCornerShape(12.dp))
-                                .background(if (sel) Color(0xFF12394B) else Color.Transparent)
-                                .border(if (sel) 1.dp else 0.dp, if (sel) Color(0xFF28728D) else Color.Transparent, RoundedCornerShape(12.dp))
-                                .clickable { tab = i }.padding(vertical = 9.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(icons[i], fontSize = 20.sp, color = if (sel) Cyan else TextDim)
-                                Text(label, fontSize = 9.sp, color = if (sel) Color(0xFF70ECFF) else TextDim, maxLines = 1)
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) Color(0xFF1E1E1E) else Color.Transparent)
+                                .clickable { tab = i; drawerOpen = false }
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(icons[i], fontSize = 17.sp, color = if (sel) Color.White else TextDim)
+                                Spacer(Modifier.width(14.dp))
+                                Text(label, fontSize = 15.sp,
+                                    color = if (sel) Color.White else TextDim,
+                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
                             }
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(4.dp))
                         }
                         Spacer(Modifier.weight(1f))
-                        AgentSwitch(isTamil) { isTamil = it; tamil = it; applyVoice() }
-                        Text(if (isTamil) "தமிழ்" else "EN", color = TextDim, fontSize = 10.sp)
-                    }
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF244456)))
-                    Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 16.dp)) {
-                        Spacer(Modifier.height(12.dp))
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF222222)))
+                        Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("NILARA", color = Cyan, fontSize = 11.sp, letterSpacing = 3.sp, fontWeight = FontWeight.Bold)
-                                Text(t("குரல் இடைமுகம்", "Voice interface"), color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
-                            }
-                            Text("● " + t("இணைக்கப்பட்டது", "Connected"), color = Color(0xFF6DDDBB), fontSize = 12.sp)
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Box(Modifier.weight(1f)) {
-                            when (tab) {
-                                0 -> HomeTab(::t, resumeTick) { tab = 2 }
-                                1 -> SessionsTab(::t)
-                                2 -> SettingsTab(::t, resumeTick)
-                                else -> HistoryTab(::t)
-                            }
+                            Text(if (isTamil) "தமிழ்" else "English", color = TextMain,
+                                fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            AgentSwitch(isTamil) { isTamil = it; tamil = it; applyVoice() }
                         }
                     }
                 }
@@ -413,14 +498,14 @@ class MainActivity : ComponentActivity() {
                     })
                 }
                 Text(if (listening) t("கேட்கிறேன்", "Listening") else t("தயார்", "Ready"),
-                    color = Color(0xFF8BF5FF), fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
+                    color = Color(0xFFF5F5F5), fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
                 Text(t("இயல்பாகப் பேசுங்கள் · மைக் இயங்குகிறது", "Speak naturally · Microphone is on"),
                     color = TextDim, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.clip(RoundedCornerShape(50.dp)).background(Color(0xFF12384C))
-                    .border(1.dp, Color(0xFF28728D), RoundedCornerShape(50.dp))
+                Box(Modifier.clip(RoundedCornerShape(50.dp)).background(Color(0xFF141414))
+                    .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(50.dp))
                     .clickable { goSettings() }.padding(horizontal = 18.dp, vertical = 8.dp)) {
-                    Text("Ⅱ  " + t("மைக் இடைநிறுத்து", "Pause mic"), color = Color(0xFFA9F5FF), fontSize = 13.sp)
+                    Text("Ⅱ  " + t("மைக் இடைநிறுத்து", "Pause mic"), color = Color(0xFFF5F5F5), fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(status, color = TextMain, fontSize = 15.sp,
@@ -436,7 +521,7 @@ class MainActivity : ComponentActivity() {
                     Waveform(listening)
                     Spacer(Modifier.height(6.dp))
                     Text(if (listening) "● " + t("உள்ளீடு செயலில்", "Input active") else "○ " + t("காத்திருக்கிறது", "Waiting"),
-                        color = Color(0xFF6DDDBB), fontSize = 12.sp)
+                        color = Color(0xFFBDBDBD), fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(14.dp))
                 // quick actions
@@ -504,7 +589,7 @@ class MainActivity : ComponentActivity() {
                               t: (String, String) -> String, onGrant: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(if (ok) "✓" else "!", color = if (ok) Cyan else Color(0xFFFFB74D),
+            Text(if (ok) "✓" else "!", color = if (ok) Cyan else Color(0xFFBDBDBD),
                 fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Spacer(Modifier.width(10.dp))
             Text(label, color = TextMain, fontSize = 14.sp, modifier = Modifier.weight(1f))
@@ -611,7 +696,7 @@ class MainActivity : ComponentActivity() {
                     Slider(value = threshold,
                         onValueChange = { threshold = it; voiceThreshold = it },
                         valueRange = 0.5f..0.95f,
-                        colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Violet))
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color(0xFF8A8A8A)))
                     Text(t("உங்கள் குரல் நிராகரிக்கப்பட்டால் குறைக்கவும்; மற்றவர் குரல் ஏற்கப்பட்டால் அதிகரிக்கவும்.",
                            "Lower it if your voice is rejected; raise it if another voice is accepted."),
                         color = TextDim, fontSize = 12.sp)
@@ -730,7 +815,7 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.height(8.dp))
                             Text(t("இயற்கையான குரலுக்கு Google Text-to-Speech தேவை. அதை நிறுவி, தமிழ் குரல் தரவைப் பதிவிறக்குங்கள்.",
                                    "A natural voice needs Google Text-to-Speech. Install it, then download the Tamil voice data."),
-                                color = Color(0xFFFFB74D), fontSize = 12.sp)
+                                color = Color(0xFFBDBDBD), fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
                             GradientButton(t("Google குரல் செயலியைப் பெறு",
                                              "Get Google voice app")) {
@@ -740,7 +825,7 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.height(8.dp))
                             Text(t("உயர் தரக் குரல் தரவு இன்னும் பதிவிறக்கப்படவில்லை. கீழே அழுத்தி, தமிழ் மற்றும் English (India) குரல்களைப் பதிவிறக்குங்கள். பின் இந்தப் பக்கத்திற்குத் திரும்புங்கள்.",
                                    "High-quality voice data is not downloaded yet. Tap below and download the Tamil and English (India) voices, then return to this page."),
-                                color = Color(0xFFFFB74D), fontSize = 12.sp)
+                                color = Color(0xFFBDBDBD), fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
                             GradientButton(t("குரல் தரவைப் பதிவிறக்கு",
                                              "Download voice data")) {
@@ -793,7 +878,7 @@ class MainActivity : ComponentActivity() {
                                     Checkbox(pkg in picked,
                                         { on -> picked = if (on) picked + pkg else picked - pkg },
                                         colors = CheckboxDefaults.colors(
-                                            checkedColor = Violet, uncheckedColor = TextDim,
+                                            checkedColor = Color.White, uncheckedColor = TextDim,
                                             checkmarkColor = Color.White))
                                 }
                             }
