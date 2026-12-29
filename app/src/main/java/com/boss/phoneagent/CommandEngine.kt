@@ -172,8 +172,11 @@ object CommandEngine {
 
         // Busy-call assistant first: ring time is short, and this
         // must never fall into the outgoing-call branch below.
-        if (CallAssistant.isIntent(raw) || CallAssistant.isIntent(cmd)) {
-            CallAssistant.execute(c, speak); return
+        val callMode = CallAssistant.mode(cmd).takeIf { it != CallAssistant.Mode.NONE }
+            ?: CallAssistant.mode(raw)
+        if (callMode != CallAssistant.Mode.NONE) {
+            Prefs.log(c, "Call command mode=$callMode cmd='$cmd'")
+            CallAssistant.execute(c, speak, callMode); return
         }
 
         // pending confirmation (send / call / emergency)

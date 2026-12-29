@@ -416,7 +416,7 @@ class BackgroundService : Service() {
                     "vilayadu", "velayadu", "chess veladu", "car game veladu",
                     "game vilayadu", "play game",
                     "I am busy take call", "busy call attend pannu",
-                    "call attend pannu naa busy")
+                    "call attend pannu naa busy", "call cut pannu", "call attend pannu")
                 if (commandMode) words.addAll(CommandEngine.installedApps(this@BackgroundService).map { it.first })
                 putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, words)
             }
@@ -490,6 +490,7 @@ class BackgroundService : Service() {
                 val parts = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
                 val fast = setOf("i am busy take call","busy take call",
                     "busy call attend do","call attend do i busy",
+                    "call cut do","call cut","call attend do","call attend",
                     "scroll","next","like","comment","save","repost","share","back","previous","adutha","அடுத்த","scroll down","scroll up","home","stop","wifi on","wifi off","volume up","volume down",
                     "scroll do","like do","next do","wifi on do","wifi off do")
                 for (part in parts) {
