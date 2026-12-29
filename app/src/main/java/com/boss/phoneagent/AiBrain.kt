@@ -99,7 +99,7 @@ object AiBrain {
         if (hand == null) { fallback(); return }
         // LLM is SLOW on phone: only for complex/unknown goals.
         // Known/simple commands use the fast local planner below.
-        val known = Regex("(?i)torch|alarm|battery|wifi|bluetooth|volume|brightness|camera|photo|video|record|call|emergency|play|game|notification|copy|paste|translate|open|launch|send|message|type|write|go to|go into|select|tap|click|search|scroll|next|like|back|home|what is on|டார்ச்|அலாரம்|கேமரா|திற|அனுப்பு")
+        val known = Regex("(?i)torch|alarm|battery|wifi|bluetooth|volume|brightness|camera|photo|video|record|call|emergency|play|game|notification|copy|paste|translate|open|launch|send|message|type|write|go to|go into|select|tap|click|search|scroll|next|like|comment|repost|save|share|back|home|what is on|டார்ச்|அலாரம்|கேமரா|திற|அனுப்பு")
         val complex = Regex("(?i)figure out|do it yourself|manage|somehow|book|order|find me|plan|எப்படியாவது").containsMatchIn(command) ||
             (!known.containsMatchIn(command) && command.trim().split(Regex("\\s+")).size >= 5)
         if (complex && LocalLlm.modelFile(c).exists()) {
@@ -159,7 +159,8 @@ object AiBrain {
             if (g == "home" || g == "go home") { hand.goHome(); nextGoal(); return@plan }
 
             // --- Question: answer from the screen itself ---
-            if (questionWords.any { g.startsWith(it) || " $it " in " $g " }) {
+            if (listOf("what is on screen","whats on screen","screen la enna",
+                    "திரையில் என்ன","read screen").any { it in g }) {
                 val summary = hand.screenSummary(appLabel)
                 Prefs.log(c, "Brain decision: answer from screen")
                 speak(if (c.tamil) "திரையில்: $summary" else "On screen: $summary")

@@ -46,8 +46,52 @@ object CommandEngine {
      * / stop) stay local so they work immediately over reel audio.
      * If the brain cannot plan, the local engine runs.
      */
+
+    /**
+     * Tanglish (Tamil+English mixed, how the user actually speaks)
+     * -> canonical command words. "reels like pannu", "game veladu",
+     * "wifi on pannu", "comment section open pannu" all work.
+     */
+    fun normalizeTanglish(rawCmd: String): String {
+        var c = " " + rawCmd.lowercase().trim() + " "
+        val map = linkedMapOf(
+            "veladunga" to "play", "veladu" to "play", "vilayadu" to "play",
+            "velayadu" to "play", "vilayaadu" to "play", "velaadhu" to "play",
+            "thiranga" to "open", "thira" to "open", "thirandhu" to "open",
+            "mudunga" to "close", "mudu" to "close",
+            "niruthunga" to "stop", "niruthu" to "stop",
+            "aduthadhu" to "next", "adutha" to "next", "aduthu" to "next",
+            "munnaadi" to "previous", "munnadi" to "previous",
+            "keela" to "down", "keezha" to "down", "mela" to "up", "melay" to "up",
+            "satham" to "volume", "adhigam" to "up", "kammi" to "down",
+            "korai" to "down", "kootu" to "up",
+            "anuppunga" to "send", "anuppu" to "send", "anupunga" to "send",
+            "ezhudhuga" to "type", "ezhudhu" to "type", "ezhuthu" to "type",
+            "padikka" to "read", "padi" to "read",
+            "kaattu" to "show", "kattu" to "show",
+            "sollunga" to "tell", "sollu" to "tell",
+            "paakanum" to "watch", "paakka" to "watch", "paaru" to "watch",
+            "podunga" to "play", "podu" to "play",
+            "aakku" to "make", "aaku" to "make",
+            "seinga" to "do", "seyyunga" to "do", "seyyu" to "do", "sei" to "do",
+            "pannunga" to "do", "pannu" to "do", "panunga" to "do", "panu" to "do",
+            "panna" to "do", "pandren" to "do",
+            "venum" to "want", "vendam" to "no", "vendaam" to "no",
+            "illa" to "no", "aama" to "yes", "aamam" to "yes", "sari" to "ok",
+            "ippo" to "now", "appuram" to "then", "aprom" to "then",
+            "apram" to "then", "ulla" to "into", "veliya" to "out",
+            "ingay" to "here", "anga" to "there", "enna" to "what",
+            "epdi" to "how", "eppadi" to "how", "yaaru" to "who",
+            "paatu" to "song", "padam" to "movie",
+            "azhuthu" to "tap", "amukku" to "tap", "thodu" to "tap",
+            "therndhedu" to "select", "eduthukko" to "select",
+            "save pannu" to "save", "like pannu" to "like")
+        for ((k, v) in map) c = c.replace(" $k ", " $v ")
+        return c.trim().replace(Regex(" +"), " ")
+    }
+
     fun execute(c: Context, raw: String, speakIn: (String) -> Unit) {
-        val cmd = raw.lowercase().trim()
+        val cmd = normalizeTanglish(raw)
         val instant = listOf("scroll", "next", "like", "back", "home", "torch",
             "battery", "stop", "previous", "go home", "go back", "adutha",
             "அடுத்த", "பின்னாடி", "டார்ச்", "நிறுத்து")
@@ -64,6 +108,8 @@ object CommandEngine {
                 "airplane","hotspot","mobile data","do not disturb","rotation",
                 "volume","brightness","recents","split screen","screenshot",
                 "lock screen","play","select","tap","click","long press",
+                "like","comment","repost","save","share","heart","bookmark",
+                "லைக்","கமெண்ட்","சேமி",
                 "swipe","zoom","pinch","drag","வைஃபை","புளூடூத்","அறிவிப்பு",
                 "விளையாடு","தேர்ந்தெடு","அழுத்து").any { it in cmd }
         val nowMs = System.currentTimeMillis()
@@ -75,7 +121,7 @@ object CommandEngine {
             lastCmdNorm = cmd; lastCmdAt = nowMs
             AgentAccessibilityService.instance?.stopPlaying()
             Prefs.log(c, "AI brain handling: $raw")
-            AiBrain.execute(c, raw, { result ->
+            AiBrain.execute(c, cmd, { result ->
                 Prefs.log(c, "Result: $result"); speakIn(result)
             }) { executeLocal(c, raw, speakIn, fromBrainFallback = true) }
             return
@@ -86,7 +132,7 @@ object CommandEngine {
     private fun executeLocal(c: Context, raw: String, speakIn: (String) -> Unit,
                              fromBrainFallback: Boolean = false) {
         val speak: (String) -> Unit = { Prefs.log(c, "Result: $it"); speakIn(it) }
-        val cmd = raw.lowercase().trim()
+        val cmd = normalizeTanglish(raw)
         fun r(ta: String, en: String) = speak(if (c.tamil) ta else en)
         Prefs.log(c, "Command: $raw")
         val hand = AgentAccessibilityService.instance
@@ -104,7 +150,7 @@ object CommandEngine {
         }
         lastCmdNorm = cmd; lastCmdAt = nowMs
         // Any new command stops game-play / auto gestures immediately.
-        if (!listOf("play", "விளையாடு").any { it in cmd }) hand?.stopPlaying()
+        if (!isGamePlayIntent(c, cmd)) hand?.stopPlaying()
 
         // pending confirmation (send / call / emergency)
         if (c.pendingAction.isNotBlank()) {
@@ -154,9 +200,9 @@ object CommandEngine {
                 else if (hand?.pasteIntoFocused(text) == true) r("ஒட்டினேன்", "Pasted")
                 else needAccess(::r)
             }
-            listOf("what is on screen", "what's on screen", "analyze", "analyse",
-                   "screen la enna", "திரையில் என்ன", "திரையைப் பார்",
-                   "read screen", "read this", "explain", "படி", "விளக்கு").any { it in cmd } -> {
+            listOf("what is on screen", "what's on screen", "analyze screen",
+                   "analyse screen", "screen la enna", "திரையில் என்ன",
+                   "read screen", "திரையைப் படி").any { it in cmd } -> {
                 if (hand == null) needAccess(::r)
                 else {
                     val pkg = hand.foregroundPackage()
@@ -285,8 +331,18 @@ object CommandEngine {
             listOf("stop playing", "stop game", "விளையாடுவதை நிறுத்து").any { it in cmd } -> {
                 hand?.stopPlaying(); r("விளையாடுவதை நிறுத்தினேன்", "Stopped playing")
             }
-            listOf("play", "விளையாடு", "veladu", "vilayadu").any { it in cmd } -> {
-                if (hand == null) needAccess(::r) else playFlow(c, cmd, ::r)
+            // Play Store is an APP, never game mode ("open Play Store").
+            listOf("play store", "பிளே ஸ்டோர்").any { it in cmd } -> openNamedApp(c, cmd, ::r)
+            // Reels/social actions BEFORE open/select: "comment section
+            // open pannu" must tap the comment icon, not launch an app,
+            // and must never fall through to the slow brain/LLM.
+            reelAction(cmd) != null -> {
+                if (hand == null) needAccess(::r) else reelFlow(c, reelAction(cmd)!!, ::r)
+            }
+            // "click/tap/select play button" = tap that button on screen,
+            // NEVER game-play mode. Same for play video/song/reel.
+            isPlayButtonIntent(cmd) -> {
+                if (hand == null) needAccess(::r) else tapTarget(c, "play", ::r)
             }
             listOf("select", "tap", "click", "go into", "go to", "enter",
                    "தேர்ந்தெடு", "அழுத்து", "உள்ளே போ", "ulla po").any { it in cmd } -> {
@@ -304,10 +360,6 @@ object CommandEngine {
                 if (hand == null) needAccess(::r)
                 else { hand.scrollUp(); r("முந்தையது", "Previous") }
             }
-            listOf("like", "லைக்").any { it in cmd } -> {
-                if (hand == null) needAccess(::r)
-                else { hand.doubleTapCenter(); r("லைக் செய்தேன்", "Liked") }
-            }
             listOf("back", "பின்னாடி").any { it in cmd } -> {
                 if (hand == null) needAccess(::r) else { hand.goBack(); r("பின்னாடி", "Back") }
             }
@@ -323,7 +375,7 @@ object CommandEngine {
                 }
             }
             listOf("game", "விளையாட்டு").any { it in cmd } &&
-                listOf("open", "திற").none { it in cmd } -> {
+                listOf("open", "திற", "play", "விளையாடு", "veladu").none { it in cmd } -> {
                 AppLauncher.launchIntent(c, Intent(c, GameActivity::class.java),
                     "Game", c.packageName, "விளையாட்டைத் திறந்தேன்", "Opened the game", ::r)
             }
@@ -354,6 +406,9 @@ object CommandEngine {
                         tapTarget(c, q, ::r)
                     else -> openNamedApp(c, cmd, ::r)
                 }
+            }
+            isGamePlayIntent(c, cmd) -> {
+                if (hand == null) needAccess(::r) else playFlow(c, cmd, ::r)
             }
             else -> generalFallback(c, raw, cmd, ::r)
         }
@@ -407,10 +462,7 @@ object CommandEngine {
         val app = (if (aliasPkg != null) all.firstOrNull { it.second == aliasPkg } else null)
             ?: ranked.firstOrNull()?.first
         if (app == null) {
-            val near = all.sortedByDescending { scoreApp(it.first, q) }.take(3)
-                .joinToString(", ") { it.first }
-            r("அந்தச் செயலி கிடைக்கவில்லை. அருகில் உள்ளவை: $near",
-              "App not found. Closest: $near")
+            r("புரியவில்லை, திரும்பச் சொல்லுங்கள்", "I didn't understand, please say again")
             return true
         }
         if (!Prefs.canAccess(c, app.second)) {
@@ -453,11 +505,11 @@ object CommandEngine {
         // 4) NEVER Google search for an on-screen/unknown command
         // (reported bug). Say what IS on screen instead.
         if (hand != null) {
-            val visible = hand.analyze().filter { it.label.isNotBlank() && it.clickable }
-                .map { it.label }.distinct().take(6)
-            Prefs.log(c, "Fallback no match '$cmd' visible=$visible")
-            r("திரையில் கிடைக்கவில்லை. உள்ளவை: ${visible.joinToString(", ")}",
-              "Not found on screen. I can see: ${visible.joinToString(", ")}")
+            // Short reply only: reading the whole screen aloud blocked
+            // the next command (reported bug). Details go to the log.
+            Prefs.log(c, "Fallback no match '$cmd' visible=" +
+                hand.analyze().map { it.label }.filter { it.isNotBlank() }.distinct().take(12))
+            r("புரியவில்லை, திரும்பச் சொல்லுங்கள்", "I didn't understand, please say again")
         } else needAccess(r)
     }
 
@@ -522,10 +574,9 @@ object CommandEngine {
                 r("$label திறந்தேன்", "Opened $label"); return@tapByCandidates
             }
             // No search-bar / Google fallback for select commands.
-            val visible = hand.analyze().filter { it.label.isNotBlank() && it.clickable }
-                .map { it.label }.distinct().take(6)
-            r("$q திரையில் கிடைக்கவில்லை. உள்ளவை: ${visible.joinToString(", ")}",
-              "Could not find $q on screen. I can see: ${visible.joinToString(", ")}")
+            Prefs.log(c, "Tap target '$q' not found; visible=" +
+                hand.analyze().map { it.label }.filter { it.isNotBlank() }.distinct().take(12))
+            r("புரியவில்லை, திரும்பச் சொல்லுங்கள்", "I didn't understand, please say again")
         }
     }
 
@@ -782,23 +833,81 @@ object CommandEngine {
         }, 650)
     }
 
+
+    // ---------- Intent helpers: "play" is overloaded ----------
+    /** Game-play ONLY: bare play/veladu, or play + game/chess/car/... */
+    private fun isGamePlayIntent(c: Context, cmd: String): Boolean {
+        if (listOf("play store","பிளே ஸ்டோர்").any { it in cmd }) return false
+        if (isPlayButtonIntent(cmd)) return false
+        val words = norm(cmd).split(" ").filter { it.isNotBlank() }
+        if (words.isEmpty()) return false
+        if (words.all { it in setOf("play","veladu","vilayadu","விளையாடு","pannu","panu","do","please") })
+            return true
+        val gameWords = listOf("game","chess","car","racing","race","buggy",
+            "runner","subway","temple","asphalt","drift","விளையாட்டு","சதுரங்கம்","கார்")
+        return (listOf("play","விளையாடு","veladu","vilayadu").any { it in cmd } &&
+            gameWords.any { it in cmd }) ||
+            // named installed game: "play beach buggy" / "play minecraft"
+            (cmd.startsWith("play ") && installedApps(c).any {
+                it.second != "com.android.vending" &&
+                scoreApp(it.first, cmd.removePrefix("play ")) >= 70 })
+    }
+    /** Tap the on-screen play button / play media, not game mode. */
+    private fun isPlayButtonIntent(cmd: String): Boolean {
+        if ("play" !in cmd && "பிளே" !in cmd) return false
+        if (listOf("play store","பிளே ஸ்டோர்").any { it in cmd }) return false
+        return listOf("button","tap","click","select","press","பொத்தான்","அழுத்து",
+            "video","song","music","reel","movie","pause").any { it in cmd }
+    }
+    private fun reelAction(cmd: String): String? = when {
+        listOf("comment","கமெண்ட்","கருத்து").any { it in cmd } -> "comment"
+        listOf("repost","ரீபோஸ்ட்").any { it in cmd } -> "repost"
+        listOf("save","bookmark","சேமி").any { it in cmd } &&
+            listOf("contact","number","file").none { it in cmd } -> "save"
+        listOf("share","பகிர்").any { it in cmd } -> "share"
+        listOf("like","heart","லைக்").any { it in cmd } -> "like"
+        else -> null
+    }
+    /** Instagram/Reels right-rail actions by icon, position fallback. */
+    private fun reelFlow(c: Context, action: String, r: (String, String) -> Unit) {
+        val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        val ok = hand.reelAction(action)
+        Prefs.log(c, "Reel action=$action ok=$ok pkg=${hand.foregroundPackage()}")
+        if (!ok) { r("புரியவில்லை, திரும்பச் சொல்லுங்கள்", "I didn't understand, please say again"); return }
+        when (action) {
+            "like" -> r("லைக் செய்தேன்", "Liked")
+            "comment" -> r("கருத்துகளைத் திறந்தேன்", "Opened comments")
+            "save" -> r("சேமித்தேன்", "Saved")
+            "repost" -> r("ரீபோஸ்ட் செய்தேன்", "Reposted")
+            else -> r("பகிர்வைத் திறந்தேன்", "Opened share")
+        }
+    }
+
     // ---------- Game play (gated) ----------
     private fun playFlow(c: Context, cmd: String, r: (String, String) -> Unit) {
         val hand = AgentAccessibilityService.instance ?: run { needAccess(r); return }
+        // Mode from the words, else from the game actually on screen:
+        // "play" alone inside chess must move chess pieces, not swipe.
+        val fgInfo = (hand.foregroundPackage() + " " +
+            (installedApps(c).firstOrNull { it.second == hand.foregroundPackage() }?.first ?: ""))
+            .lowercase()
         val mode = when {
-            listOf("chess","சதுரங்கம்").any { it in cmd } -> "chess"
-            listOf("car","racing","race","buggy","asphalt","drift","கார்").any { it in cmd } -> "car"
-            listOf("runner","subway","temple","run").any { it in cmd } -> "runner"
+            listOf("chess","சதுரங்கம்").any { it in cmd || it in fgInfo } -> "chess"
+            listOf("car","racing","race","buggy","asphalt","drift","கார்").any { it in cmd || it in fgInfo } -> "car"
+            listOf("runner","subway","temple","surfer").any { it in cmd || it in fgInfo } -> "runner"
             else -> "game"
         }
         // Named game app in the command? Open it first, then play.
         val named = installedApps(c)
+            .filter { it.second != "com.android.vending" }
             .map { it to scoreApp(it.first, cmd.replace("play","").replace("விளையாடு","")) }
             .filter { it.second >= 70 }.maxByOrNull { it.second }?.first
         fun startIfGame() {
             if (hand.foregroundIsGame()) {
-                hand.startPlaying(mode)
-                r("மனிதனைப் போல விளையாடுகிறேன்", "Playing like a human")
+                // startPlaying performs the FIRST move immediately;
+                // speak only after a gesture actually went out.
+                if (hand.startPlaying(mode)) r("விளையாடுகிறேன்", "Playing")
+                else r("புரியவில்லை, திரும்பச் சொல்லுங்கள்", "I didn't understand, please say again")
             } else {
                 // NEVER random scroll when no game is open (bug).
                 Prefs.log(c, "Play refused: no game fg=${hand.foregroundPackage()}")

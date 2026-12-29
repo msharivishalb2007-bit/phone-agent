@@ -57,6 +57,7 @@ class BackgroundService : Service() {
     // during media so reel speech can never trigger the agent.
     private var savedMusicVolume = -1
     private var mediaDucked = false
+    private var speakStartedAt = 0L
 
     private fun duckMedia() {
         BeepSilencer.unmute() // settle any beep-mute before reading volume
@@ -153,9 +154,15 @@ class BackgroundService : Service() {
     }
 
     private fun speak(text: String) {
+        if (text.isBlank()) return
         BeepSilencer.unmute() // agent's own voice must never be muted
         AgentVoice.apply(this, tts)
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
+        // Never read the whole screen aloud: long replies blocked the
+        // next command. Cap speech; full text stays in the log.
+        val spoken = if (text.length > 140) text.take(140) else text
+        if (spoken.length < text.length) Prefs.log(this, "TTS capped ${text.length}->140 chars")
+        speakStartedAt = System.currentTimeMillis()
+        tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "agent")
     }
 
     private fun norm(x: String) =
@@ -332,7 +339,16 @@ class BackgroundService : Service() {
         if (!background) { stopSelf(); return }
         // Never restart the recognizer over a running command or the
         // agent's own reply.
-        if (executing || tts?.isSpeaking == true) { scheduleRestart(250); return }
+        if (executing) { scheduleRestart(250); return }
+        // Wait for the (capped, short) reply, but never longer than
+        // 1.5s: a long reply must not block the next command, and
+        // starting the mic over our own "Back/Home/Next" reply would
+        // self-trigger.
+        if (tts?.isSpeaking == true &&
+            System.currentTimeMillis() - speakStartedAt < 1500) {
+            scheduleRestart(200); return
+        }
+        if (tts?.isSpeaking == true) tts?.stop() // interruptible
         // Reels/media: WAKE listening pauses during playback so reel
         // speech can never trigger the agent. But once a session is
         // active (hey + voice already matched), keep command listening
@@ -372,6 +388,9 @@ class BackgroundService : Service() {
             val lang = if (commandMode) (if (tamil) "ta-IN" else "en-IN") else wakeLang
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
+            // Tanglish: user mixes Tamil + English in one command.
+            putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES",
+                arrayOf("en-IN", "ta-IN"))
             // No partial results: partials of reel audio were triggering the mic.
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
@@ -384,7 +403,10 @@ class BackgroundService : Service() {
                 if (commandMode) 300L else 350L)
             putExtra("android.speech.extra.SUPPRESS_BEEP", true)
             if (Build.VERSION.SDK_INT >= 33) {
-                val words = arrayListOf("Hey Nilara")
+                val words = arrayListOf("Hey Nilara", "reels like pannu",
+                    "game veladu", "wifi on pannu", "comment section open pannu",
+                    "scroll pannu", "open whatsapp", "play chess", "save pannu",
+                    "repost pannu", "adutha reel", "niruthu")
                 if (commandMode) words.addAll(CommandEngine.installedApps(this@BackgroundService).map { it.first })
                 putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, words)
             }
@@ -456,9 +478,10 @@ class BackgroundService : Service() {
                 }
                 if (!awaitingCommand || executing) return
                 val parts = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
-                val fast = setOf("scroll","next","like","back","previous","adutha","அடுத்த","scroll down","scroll up","home","stop","wifi on","wifi off","volume up","volume down")
+                val fast = setOf("scroll","next","like","comment","save","repost","share","back","previous","adutha","அடுத்த","scroll down","scroll up","home","stop","wifi on","wifi off","volume up","volume down",
+                    "scroll do","like do","next do","wifi on do","wifi off do")
                 for (part in parts) {
-                    val n = norm(part)
+                    val n = CommandEngine.normalizeTanglish(part)
                     if (n in fast) {
                         val now = System.currentTimeMillis()
                         if (n == lastPartialCmd && now - lastPartialAt < 1500) return

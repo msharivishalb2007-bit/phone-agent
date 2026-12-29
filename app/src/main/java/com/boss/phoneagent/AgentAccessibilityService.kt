@@ -85,8 +85,8 @@ class AgentAccessibilityService : AccessibilityService() {
         allNodes().any { it.isEditable }
     fun doubleTapCenter() {
         val m = resources.displayMetrics
-        tap(m.widthPixels / 2f, m.heightPixels / 2f)
-        handler.postDelayed(Runnable { lastGestureAt = 0L; tap(m.widthPixels / 2f, m.heightPixels / 2f) }, 350)
+        tap(m.widthPixels / 2f, m.heightPixels * 0.45f)
+        handler.postDelayed(Runnable { lastGestureAt = 0L; tap(m.widthPixels / 2f, m.heightPixels * 0.45f) }, 160)
     }
     fun goBack() = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome() = performGlobalAction(GLOBAL_ACTION_HOME)
@@ -407,25 +407,92 @@ class AgentAccessibilityService : AccessibilityService() {
         return true
     }
 
+
+    /**
+     * Reels/social right-rail action. Icon by contentDescription /
+     * viewId first (right side preferred), else the standard rail
+     * position. Like = heart icon, else fast double-tap centre.
+     * Repost = share icon, then tap a visible Repost option if shown.
+     */
+    fun reelAction(action: String): Boolean {
+        val m = resources.displayMetrics
+        val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
+        val synonyms = when (action) {
+            "like" -> listOf("like", "unlike", "heart", "favorite", "favourite")
+            "comment" -> listOf("comment", "comments")
+            "save" -> listOf("save", "saved", "bookmark")
+            "repost" -> listOf("repost", "share", "share reel", "send")
+            else -> listOf("share", "share reel", "send")
+        }
+        val els = analyze().filter { it.bounds.centerX() > w * 0.55 }
+        val icon = els.map { el ->
+            val sc = synonyms.maxOf { syn -> maxOf(
+                matchScore(el.desc, syn), matchScore(el.text, syn),
+                if (el.viewId.isNotBlank()) matchScore(
+                    el.viewId.substringAfterLast('/').replace('_', ' '), syn) else 0) }
+            el to sc
+        }.filter { it.second >= 55 }
+            .sortedWith(compareByDescending<Pair<Element, Int>> { it.second }
+                .thenByDescending { it.first.bounds.centerX() })
+            .firstOrNull()?.first
+        if (icon != null) {
+            Prefs.log(this, "Reel $action icon '${icon.label}' id=${icon.viewId} bounds=${icon.bounds}")
+            val ok = tapElement(icon)
+            if (action == "repost") handler.postDelayed({
+                val opt = findBest("repost", minScore = 60)
+                if (opt != null) { Prefs.log(this, "Repost option tap '${opt.label}'"); tapElement(opt) }
+            }, 700)
+            return ok
+        }
+        // No labelled icon in the tree (common in Instagram): use the
+        // right-rail positions. Like also works by double-tap centre.
+        if (action == "like") {
+            Prefs.log(this, "Reel like: no heart icon, double-tap centre")
+            lastGestureAt = 0L; doubleTapCenter(); return true
+        }
+        val yFrac = when (action) {
+            "comment" -> 0.72f; "share", "repost" -> 0.80f; "save" -> 0.88f; else -> 0.64f
+        }
+        Prefs.log(this, "Reel $action: rail position fallback x=${w * 0.92f} y=${h * yFrac}")
+        lastGestureAt = 0L
+        val ok = tap(w * 0.92f, h * yFrac)
+        if (action == "repost") handler.postDelayed({
+            val opt = findBest("repost", minScore = 60)
+            if (opt != null) tapElement(opt)
+        }, 700)
+        return ok
+    }
+
     // Human-like game play. ONLY started by CommandEngine after a
     // game is verified in the foreground - never random scrolling
     // on a non-game screen (reported bug).
     private var playMode = "game"
     private var chessMoveIndex = 0
-    fun startPlaying(mode: String = "game") {
-        if (playing) return
+    fun startPlaying(mode: String = "game"): Boolean {
+        stopPlaying() // clean restart, never stuck "already playing"
         playing = true; playMode = mode; chessMoveIndex = 0
+        if (mode == "chess") ChessBrain.reset()
         playPackage = foregroundPackage()
         Prefs.log(this, "Play start mode=$mode pkg=$playPackage")
+        // FIRST move NOW (was: speak, wait seconds, maybe nothing).
+        lastGestureAt = 0L
+        val moved = when (mode) {
+            "chess" -> chessMove()
+            "car" -> carMove()
+            "runner" -> runnerMove()
+            else -> genericGameMove()
+        }
+        Prefs.log(this, "Play first move mode=$mode moved=$moved")
         schedulePlay()
+        return moved
     }
     fun stopPlaying() { playing = false; playRunnable?.let { handler.removeCallbacks(it) } }
     private fun schedulePlay() {
         if (!playing) return
         val delay = when (playMode) {
-            "chess" -> Random.nextLong(1800, 4200)   // think like a human
-            "car" -> Random.nextLong(700, 1600)
-            else -> Random.nextLong(650, 1400)
+            "chess" -> Random.nextLong(1400, 3200)   // think like a human
+            "car" -> Random.nextLong(550, 1200)
+            else -> Random.nextLong(550, 1100)
         }
         val r = Runnable {
             if (!playing) return@Runnable
@@ -437,7 +504,8 @@ class AgentAccessibilityService : AccessibilityService() {
             when (playMode) {
                 "chess" -> chessMove()
                 "car" -> carMove()
-                else -> runnerMove()
+                "runner" -> runnerMove()
+                else -> genericGameMove()
             }
             schedulePlay()
         }
@@ -447,15 +515,22 @@ class AgentAccessibilityService : AccessibilityService() {
     /** Chess: find the board (largest near-square element or labelled
      *  squares), play a sensible opening sequence piece->square with
      *  human pauses. Coordinates from the real board bounds. */
-    private fun chessMove() {
+    private fun chessMove(): Boolean {
         val els = analyze()
         // Labelled squares (e2, d4...) exposed by some chess apps.
         val squares = els.filter { Regex("^[a-h][1-8]$").matches(it.label.trim().lowercase()) }
-        // Opening lines (from,to) - legal from the start position.
-        val lines = listOf(
-            "e2" to "e4", "g1" to "f3", "f1" to "c4", "d2" to "d3",
-            "c1" to "g5", "b1" to "c3", "d1" to "d2", "e1" to "g1")
-        val move = lines[chessMoveIndex % lines.size]; chessMoveIndex++
+        // Analytic engine: sync from screen labels if exposed, then
+        // legal-move search (captures/threats/centre/king safety).
+        if (ChessBrain.trySyncFromLabels(els.map { it.label }))
+            Prefs.log(this, "Chess board synced from screen labels")
+        val chosen = ChessBrain.chooseAndCommit()
+        if (chosen == null) {
+            Prefs.log(this, "Chess: no legal move (mate/stalemate?)")
+            return false
+        }
+        chessMoveIndex++
+        val move = ChessBrain.Move.sq(chosen.from) to ChessBrain.Move.sq(chosen.to)
+        Prefs.log(this, "Chess analysis chose ${chosen.uci()} eval=${ChessBrain.evaluate(ChessBrain.board)}")
         fun centreOf(sq: String): Pair<Float, Float>? {
             squares.firstOrNull { it.label.trim().lowercase() == sq }?.let {
                 return it.bounds.centerX().toFloat() to it.bounds.centerY().toFloat() }
@@ -464,29 +539,40 @@ class AgentAccessibilityService : AccessibilityService() {
             val board = els.filter {
                 val w = it.bounds.width(); val h = it.bounds.height()
                 w > m.widthPixels * 0.55 && h > w * 0.8 && h < w * 1.25
-            }.maxByOrNull { it.bounds.width().toLong() * it.bounds.height() } ?: return null
+            }.maxByOrNull { it.bounds.width().toLong() * it.bounds.height() }
+            // Canvas boards expose NO element: assume the standard
+            // full-width square board, centred a little above middle.
+            val b = board?.bounds ?: Rect(0,
+                ((m.heightPixels - m.widthPixels) / 2 - m.heightPixels * 0.06f).toInt()
+                    .coerceAtLeast(0),
+                m.widthPixels,
+                ((m.heightPixels - m.widthPixels) / 2 - m.heightPixels * 0.06f).toInt()
+                    .coerceAtLeast(0) + m.widthPixels)
+            if (board == null) Prefs.log(this, "Chess: canvas board assumed $b")
             val file = sq[0] - 'a'; val rank = sq[1] - '1'
-            val cellW = board.bounds.width() / 8f; val cellH = board.bounds.height() / 8f
+            val cellW = b.width() / 8f; val cellH = b.height() / 8f
             // White at bottom (rank 1 at bottom). Human jitter inside cell.
             val jx = Random.nextDouble(-0.18, 0.18).toFloat() * cellW
             val jy = Random.nextDouble(-0.18, 0.18).toFloat() * cellH
-            return (board.bounds.left + cellW * (file + 0.5f) + jx) to
-                   (board.bounds.bottom - cellH * (rank + 0.5f) + jy)
+            return (b.left + cellW * (file + 0.5f) + jx) to
+                   (b.bottom - cellH * (rank + 0.5f) + jy)
         }
         val from = centreOf(move.first); val to = centreOf(move.second)
         if (from == null || to == null) {
             Prefs.log(this, "Chess: board not found, waiting (no random taps)")
-            return
+            return false
         }
         Prefs.log(this, "Chess move ${move.first}->${move.second} from=$from to=$to")
-        lastGestureAt = 0L; tap(from.first, from.second)
+        lastGestureAt = 0L
+        val ok = tap(from.first, from.second)
         handler.postDelayed({
             if (playing) { lastGestureAt = 0L; tap(to.first, to.second) }
-        }, Random.nextLong(450, 950))
+        }, Random.nextLong(400, 800))
+        return ok
     }
     /** Car/racing: steer with timed lane swipes, occasional brake/
      *  boost tap on visible controls, human mistakes. */
-    private fun carMove() {
+    private fun carMove(): Boolean {
         val m = resources.displayMetrics
         val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
         val mistake = Random.nextInt(100) < 12
@@ -495,7 +581,7 @@ class AgentAccessibilityService : AccessibilityService() {
             .shuffled().firstNotNullOfOrNull { findBest(it, minScore = 80) }
         if (ctrl != null && Random.nextInt(100) < 55) {
             Prefs.log(this, "Car control tap '${ctrl.label}'")
-            tapElement(ctrl); return
+            return tapElement(ctrl)
         }
         when (Random.nextInt(4)) {
             0 -> swipe(w * 0.55f, h * 0.72f, w * (if (mistake) 0.42f else 0.22f), h * 0.72f, Random.nextLong(160, 320))
@@ -503,9 +589,24 @@ class AgentAccessibilityService : AccessibilityService() {
             2 -> tap(w * 0.82f, h * 0.8f) // boost/right pedal area
             else -> tap(w * 0.18f, h * 0.8f) // brake/left pedal area
         }
+        return true
+    }
+    /** Any other game: tap visible play/start/controls, else human
+     *  taps/swipes in the play area - actually performs, never speaks only. */
+    private fun genericGameMove(): Boolean {
+        val ctrl = listOf("play", "start", "tap", "jump", "shoot", "attack")
+            .firstNotNullOfOrNull { findBest(it, minScore = 85) }
+        if (ctrl != null) { Prefs.log(this, "Game control tap '${ctrl.label}'"); return tapElement(ctrl) }
+        val m = resources.displayMetrics
+        val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
+        return when (Random.nextInt(3)) {
+            0 -> tap(w * Random.nextDouble(0.3, 0.7).toFloat(), h * Random.nextDouble(0.4, 0.7).toFloat())
+            1 -> { swipe(w * 0.6f, h * 0.65f, w * 0.3f, h * 0.65f, 200); true }
+            else -> { swipe(w * 0.4f, h * 0.65f, w * 0.7f, h * 0.65f, 200); true }
+        }
     }
     /** Runner: jump (swipe up), duck (swipe down), lane change. */
-    private fun runnerMove() {
+    private fun runnerMove(): Boolean {
         val m = resources.displayMetrics
         val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
         val mistake = Random.nextInt(100) < 12
@@ -515,5 +616,6 @@ class AgentAccessibilityService : AccessibilityService() {
             3 -> swipe(w * 0.4f, h * 0.65f, w * 0.75f, h * 0.65f, Random.nextLong(140, 260))
             else -> swipe(w / 2, h * 0.5f, w / 2, h * 0.78f, Random.nextLong(140, 260)) // duck
         }
+        return true
     }
 }
