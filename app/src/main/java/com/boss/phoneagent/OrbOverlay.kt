@@ -23,7 +23,7 @@ object OrbOverlay {
     private class Orb(c: Context) : View(c) {
         var t = 0f
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val colors = intArrayOf(0xFF00E5FF.toInt(), 0xFF7C4DFF.toInt(), 0xFFFF4FD8.toInt())
+        private val colors = intArrayOf(0xFF53F4FF.toInt(), 0xFF087AAF.toInt(), 0xFF12B7DC.toInt())
 
         override fun onDraw(canvas: Canvas) {
             val d = resources.displayMetrics.density
@@ -33,13 +33,21 @@ object OrbOverlay {
             val r = (13 + 1.5f * sin(a * 2)) * d
             p.style = Paint.Style.FILL
             p.shader = RadialGradient(cx, cy, r * 1.8f,
-                intArrayOf(0x667C4DFF, 0), null, Shader.TileMode.CLAMP)
+                intArrayOf(0x55FF2A3C, 0), null, Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, r * 1.8f, p)
             canvas.save()
             canvas.rotate(t * 360f * speed, cx, cy)
             p.shader = SweepGradient(cx, cy, colors + colors[0], null)
             canvas.drawCircle(cx, cy, r, p)
             canvas.restore()
+            // RED edge shadow + rim (user requirement)
+            p.style = Paint.Style.STROKE
+            p.shader = null
+            p.color = 0x66FF2A3C; p.strokeWidth = 7f * d
+            canvas.drawCircle(cx, cy, r + 2f * d, p)
+            p.color = 0xFFFF2A3C.toInt(); p.strokeWidth = 2f * d
+            canvas.drawCircle(cx, cy, r, p)
+            p.style = Paint.Style.FILL
             p.shader = RadialGradient(cx - r / 3, cy - r / 3, r,
                 0xCCFFFFFF.toInt(), 0, Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, r, p)

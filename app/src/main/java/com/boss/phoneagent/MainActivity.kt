@@ -16,7 +16,14 @@ import androidx.activity.compose.setContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,15 +53,17 @@ import com.boss.phoneagent.Prefs.wakeName
 
 // Premium dark glass theme (matches the design board): deep navy
 // gradient, violet-cyan accents, translucent glass cards.
-private val BgTop = Color(0xFF141B3D)
-private val BgBottom = Color(0xFF05070F)
-private val Violet = Color(0xFF7C4DFF)
-private val Cyan = Color(0xFF00E5FF)
+private val BgTop = Color(0xFF10283B)
+private val BgBottom = Color(0xFF050A13)
+private val RedEdge = Color(0xFFFF2A3C)
+private val Panel = Color(0xFF0C1927)
+private val Violet = Color(0xFF087AAF)
+private val Cyan = Color(0xFF53F4FF)
 private val Glass = Color(0x14FFFFFF)
 private val GlassStrong = Color(0x1FFFFFFF)
 private val GlassBorder = Color(0x2EFFFFFF)
 private val TextMain = Color(0xFFF4F6FF)
-private val TextDim = Color(0xFF9AA3C7)
+private val TextDim = Color(0xFF92AEBF)
 private val Accent = Brush.linearGradient(listOf(Violet, Cyan))
 
 class MainActivity : ComponentActivity() {
@@ -244,6 +253,59 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    /** Reference orb: cyan crystal core, orbit ellipses, dashed rings, RED edge shadow. */
+    @Composable
+    private fun AuraOrb(listening: Boolean, onTap: () -> Unit) {
+        val tr = rememberInfiniteTransition(label = "orb")
+        val rot by tr.animateFloat(0f, 360f, infiniteRepeatable(tween(if (listening) 6000 else 14000, easing = LinearEasing)), label = "rot")
+        val pulse by tr.animateFloat(0.96f, 1.05f, infiniteRepeatable(tween(if (listening) 700 else 1800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "pulse")
+        Box(Modifier.size(250.dp).clickable(enabled = !listening) { onTap() }, contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val c = center; val R = size.minDimension / 2f * pulse
+                // red edge shadow / glow (user requirement)
+                drawCircle(Color(0x66FF2A3C), R * 0.78f, c)
+                drawCircle(Color(0x33FF2A3C), R * 0.88f, c)
+                // outer rings like reference
+                drawCircle(Color(0x8039C9F3), R * 0.82f, c, style = Stroke(1.5f))
+                rotate(rot, c) {
+                    // dashed ring segments
+                    for (i in 0 until 36) {
+                        val a = Math.toRadians((i * 10).toDouble())
+                        val r1 = R * 0.90f
+                        drawCircle(Color(0xB339C9F3), 2.2f, Offset(c.x + (r1 * kotlin.math.cos(a)).toFloat(), c.y + (r1 * kotlin.math.sin(a)).toFloat()))
+                    }
+                    drawArc(Color(0x9939C9F3), -30f, 110f, false, Offset(c.x - R*0.97f, c.y - R*0.97f), Size(R*1.94f, R*1.94f), style = Stroke(2f, cap = StrokeCap.Round))
+                    drawArc(Color(0x66FF2A3C), 140f, 80f, false, Offset(c.x - R*0.97f, c.y - R*0.97f), Size(R*1.94f, R*1.94f), style = Stroke(2.5f, cap = StrokeCap.Round))
+                }
+                // core radial cyan
+                drawCircle(Brush.radialGradient(listOf(Color(0xFFD5FFFF), Color(0xFF53F4FF), Color(0xFF087AAF), Color(0xFF063252), Color(0xFF12B7DC)), c, R * 0.68f), R * 0.68f, c)
+                // RED edge rim
+                drawCircle(RedEdge, R * 0.68f, c, style = Stroke(3.5f))
+                drawCircle(Color(0x88FF2A3C), R * 0.71f, c, style = Stroke(7f))
+                // orbit ellipses
+                rotate(rot * 0.6f, c) {
+                    listOf(-30f, 35f, -65f, 15f, 80f).forEach { deg ->
+                        rotate(deg, c) {
+                            drawOval(Color(0xA686F6FF), Offset(c.x - R*0.60f, c.y - R*0.22f), Size(R*1.20f, R*0.44f), style = Stroke(1.2f))
+                        }
+                    }
+                }
+                drawCircle(Color(0xFFD6FFFF), R * 0.09f, c)
+                drawCircle(Color.White, R * 0.035f, c)
+            }
+            Text(if (listening) "●" else "🎙", fontSize = 30.sp, color = Color.White)
+        }
+    }
+
+    @Composable
+    private fun Waveform(active: Boolean) {
+        val bars = listOf(10,22,36,18,42,26,12,30,44,20,34,14,28,40,16,24,38,12,26,18)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            bars.forEach { h -> Box(Modifier.width(3.dp).height((if (active) h else h/2).dp).clip(RoundedCornerShape(2.dp)).background(Cyan)) }
+        }
+    }
+
     // ---------------- shell ----------------
     @Composable
     private fun AppUi() {
@@ -251,50 +313,56 @@ class MainActivity : ComponentActivity() {
         var isTamil by remember { mutableStateOf(tamil) }
         fun t(ta: String, en: String) = if (isTamil) ta else en
         val scheme = darkColorScheme(
-            primary = Violet, secondary = Cyan, background = BgBottom,
-            surface = Color(0xFF11162E), onBackground = TextMain, onSurface = TextMain)
+            primary = Cyan, secondary = Cyan, background = BgBottom,
+            surface = Panel, onBackground = TextMain, onSurface = TextMain)
         MaterialTheme(colorScheme = scheme) {
-            Box(Modifier.fillMaxSize()
-                .background(Brush.verticalGradient(listOf(BgTop, BgBottom)))) {
-                Scaffold(containerColor = Color.Transparent, bottomBar = {
-                    NavigationBar(containerColor = Color(0xF20D1230),
-                        tonalElevation = 0.dp) {
-                        val labels = listOf(t("முகப்பு", "Home"), t("அமர்வுகள்", "Sessions"),
-                            t("அமைப்புகள்", "Settings"), t("பணிகள்", "Tasks"))
-                        val icons = listOf("⌂", "◉", "⚙", "✓")
+            Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(BgTop, BgBottom)))) {
+                // faint grid like reference
+                Canvas(Modifier.fillMaxSize()) {
+                    val step = 32.dp.toPx()
+                    var x = 0f; while (x < size.width) { drawLine(Color(0x174CA8C9), Offset(x,0f), Offset(x,size.height), 1f); x += step }
+                    var y = 0f; while (y < size.height) { drawLine(Color(0x174CA8C9), Offset(0f,y), Offset(size.width,y), 1f); y += step }
+                }
+                Row(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                    // SIDE options rail (reference workspace sidebar, Android-sized)
+                    Column(Modifier.width(68.dp).fillMaxHeight().background(Color(0x66070C16))
+                        .padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.size(40.dp).clip(CircleShape).border(2.dp, RedEdge, CircleShape)
+                            .background(Brush.radialGradient(listOf(Color(0xFF53F4FF), Color(0xFF063252)))),
+                            contentAlignment = Alignment.Center) { Text("N", color = Color.White, fontWeight = FontWeight.ExtraBold) }
+                        Spacer(Modifier.height(8.dp))
+                        Text("NILARA", color = Cyan, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Spacer(Modifier.height(22.dp))
+                        val labels = listOf(t("முகப்பு", "Home"), t("அமர்வு", "Sessions"),
+                            t("அமைப்பு", "Settings"), t("பணிகள்", "Tasks"))
+                        val icons = listOf("◉", "▤", "⚙", "✓")
                         labels.forEachIndexed { i, label ->
-                            NavigationBarItem(selected = tab == i, onClick = { tab = i },
-                                icon = { Text(icons[i], fontSize = 20.sp,
-                                    color = if (tab == i) Cyan else TextDim) },
-                                label = { Text(label, fontSize = 11.sp,
-                                    color = if (tab == i) TextMain else TextDim) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    indicatorColor = Color(0x337C4DFF)))
+                            val sel = tab == i
+                            Column(Modifier.width(58.dp).clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) Color(0xFF12394B) else Color.Transparent)
+                                .border(if (sel) 1.dp else 0.dp, if (sel) Color(0xFF28728D) else Color.Transparent, RoundedCornerShape(12.dp))
+                                .clickable { tab = i }.padding(vertical = 9.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(icons[i], fontSize = 20.sp, color = if (sel) Cyan else TextDim)
+                                Text(label, fontSize = 9.sp, color = if (sel) Color(0xFF70ECFF) else TextDim, maxLines = 1)
+                            }
+                            Spacer(Modifier.height(8.dp))
                         }
+                        Spacer(Modifier.weight(1f))
+                        AgentSwitch(isTamil) { isTamil = it; tamil = it; applyVoice() }
+                        Text(if (isTamil) "தமிழ்" else "EN", color = TextDim, fontSize = 10.sp)
                     }
-                }) { pad ->
-                    Column(Modifier.fillMaxSize().padding(pad)
-                        .padding(horizontal = 18.dp)) {
-                        Spacer(Modifier.height(14.dp))
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF244456)))
+                    Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 16.dp)) {
+                        Spacer(Modifier.height(12.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
-                                .background(Accent), contentAlignment = Alignment.Center) {
-                                Text("🎙", fontSize = 20.sp)
-                            }
-                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("Nilara", color = TextMain,
-                                    fontWeight = FontWeight.ExtraBold, fontSize = 23.sp)
-                                Text(t("உங்கள் குரல் உதவியாளர்", "Your voice assistant"),
-                                    color = TextDim, fontSize = 12.sp)
+                                Text("NILARA", color = Cyan, fontSize = 11.sp, letterSpacing = 3.sp, fontWeight = FontWeight.Bold)
+                                Text(t("குரல் இடைமுகம்", "Voice interface"), color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
                             }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                AgentSwitch(isTamil) { isTamil = it; tamil = it; applyVoice() }
-                                Text(if (isTamil) "தமிழ்" else "English",
-                                    color = TextDim, fontSize = 11.sp)
-                            }
+                            Text("● " + t("இணைக்கப்பட்டது", "Connected"), color = Color(0xFF6DDDBB), fontSize = 12.sp)
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(10.dp))
                         Box(Modifier.weight(1f)) {
                             when (tab) {
                                 0 -> HomeTab(::t, resumeTick) { tab = 2 }
@@ -333,35 +401,45 @@ class MainActivity : ComponentActivity() {
                         color = if (bgOn) Cyan else TextDim, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(26.dp))
-                // glowing mic orb with rings
-                Box(contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(196.dp).clip(CircleShape)
-                        .border(1.dp, Color(0x337C4DFF), CircleShape))
-                    Box(Modifier.size(168.dp).clip(CircleShape)
-                        .border(1.dp, Color(0x5500E5FF), CircleShape))
-                    Box(Modifier.size(140.dp).clip(CircleShape).background(Accent)
-                        .clickable(enabled = !listening) {
-                            listening = true
-                            status = t("கேட்கிறேன்...", "Listening...")
-                            listen({ spoken ->
-                                listening = false
-                                status = t("நீங்கள் சொன்னது: ", "You said: ") + spoken
-                                CommandEngine.execute(this@MainActivity, spoken) {
-                                    status = it; speak(it)
-                                }
-                            }, {
-                                listening = false
-                                status = t("புரியவில்லை, மீண்டும் முயற்சிக்கவும்",
-                                           "I did not understand, please try again")
-                            })
-                        }, contentAlignment = Alignment.Center) {
-                        Text(if (listening) "●" else "🎙", fontSize = 54.sp, color = Color.White)
-                    }
+                AuraOrb(listening) {
+                    listening = true
+                    status = t("கேட்கிறேன்...", "Listening...")
+                    listen({ spoken ->
+                        listening = false
+                        status = t("நீங்கள் சொன்னது: ", "You said: ") + spoken
+                        CommandEngine.execute(this@MainActivity, spoken) { status = it; speak(it) }
+                    }, {
+                        listening = false
+                        status = t("புரியவில்லை, மீண்டும் முயற்சிக்கவும்", "I did not understand, please try again")
+                    })
+                }
+                Text(if (listening) t("கேட்கிறேன்", "Listening") else t("தயார்", "Ready"),
+                    color = Color(0xFF8BF5FF), fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
+                Text(t("இயல்பாகப் பேசுங்கள் · மைக் இயங்குகிறது", "Speak naturally · Microphone is on"),
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.clip(RoundedCornerShape(50.dp)).background(Color(0xFF12384C))
+                    .border(1.dp, Color(0xFF28728D), RoundedCornerShape(50.dp))
+                    .clickable { goSettings() }.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                    Text("Ⅱ  " + t("மைக் இடைநிறுத்து", "Pause mic"), color = Color(0xFFA9F5FF), fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(status, color = TextMain, fontSize = 15.sp,
                     textAlign = TextAlign.Center, lineHeight = 20.sp)
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(16.dp))
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text(t("நேரடி உரை", "LIVE TRANSCRIPT"), color = TextDim, fontSize = 10.sp, letterSpacing = 2.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(status, color = TextMain, fontSize = 14.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Text(t("ஒலி உள்ளீடு", "AUDIO INPUT"), color = TextDim, fontSize = 10.sp, letterSpacing = 2.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Waveform(listening)
+                    Spacer(Modifier.height(6.dp))
+                    Text(if (listening) "● " + t("உள்ளீடு செயலில்", "Input active") else "○ " + t("காத்திருக்கிறது", "Waiting"),
+                        color = Color(0xFF6DDDBB), fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(14.dp))
                 // quick actions
                 val quick = listOf(
                     t("திரையைப் படி", "Read screen") to "read screen",
