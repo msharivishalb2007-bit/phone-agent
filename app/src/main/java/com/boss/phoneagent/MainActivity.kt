@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestNeededPermissions()
-        tts = TextToSpeech(this) { s -> if (s == TextToSpeech.SUCCESS) applyVoice() }
+        tts = AgentVoice.create(this) { ready, _ -> tts = ready; resumeTick++ }
         setContent { AppUi() }
     }
 
@@ -705,20 +705,51 @@ class MainActivity : ComponentActivity() {
                         showVoices) { showVoices = !showVoices }
                     if (showVoices) {
                         Spacer(Modifier.height(8.dp))
+                        Text(t("மென்மையான, இயற்கையான குரல்கள் மட்டும் காட்டப்படுகின்றன. எல்லாம் தொலைபேசியிலேயே இயங்கும்.",
+                               "Only soft, natural voices are shown. All of them run on this phone."),
+                            color = TextDim, fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
                         if (voiceList.isEmpty())
                             Text(t("குரல்கள் ஏற்றப்படுகின்றன", "Loading voices"),
                                 color = TextDim, fontSize = 12.sp)
-                        voiceList.take(6).forEach { v ->
-                            AppRow(AgentVoice.friendlyName(v)) {
+                        voiceList.take(6).forEachIndexed { idx, v ->
+                            AppRow(AgentVoice.friendlyName(v, idx + 1)) {
                                 TextButton(onClick = {
                                     pickedVoice = v.name; chosenVoice = v.name; applyVoice()
-                                    speak(t("வணக்கம், நான் உங்கள் உதவியாளர்",
-                                            "Hello, I am your assistant"))
+                                    speak(t("வணக்கம், நான் நிலாரா. உங்களுக்கு என்ன உதவி வேண்டும்?",
+                                            "Hello, I am Nilara. How can I help you today?"))
                                 }) {
                                     Text(if (pickedVoice == v.name)
                                             t("தேர்ந்தெடுக்கப்பட்டது", "Selected")
-                                         else t("தேர்ந்தெடு", "Choose"), color = Cyan)
+                                         else t("கேளுங்கள்", "Listen"), color = Cyan)
                                 }
+                            }
+                        }
+                        val naturalOk = ::tts.isInitialized &&
+                            AgentVoice.hasNaturalVoice(this@MainActivity, tts)
+                        if (!AgentVoice.googleTtsInstalled(this@MainActivity)) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(t("இயற்கையான குரலுக்கு Google Text-to-Speech தேவை. அதை நிறுவி, தமிழ் குரல் தரவைப் பதிவிறக்குங்கள்.",
+                                   "A natural voice needs Google Text-to-Speech. Install it, then download the Tamil voice data."),
+                                color = Color(0xFFFFB74D), fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            GradientButton(t("Google குரல் செயலியைப் பெறு",
+                                             "Get Google voice app")) {
+                                AgentVoice.openGoogleTtsStore(this@MainActivity)
+                            }
+                        } else if (!naturalOk) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(t("உயர் தரக் குரல் தரவு இன்னும் பதிவிறக்கப்படவில்லை. கீழே அழுத்தி, தமிழ் மற்றும் English (India) குரல்களைப் பதிவிறக்குங்கள். பின் இந்தப் பக்கத்திற்குத் திரும்புங்கள்.",
+                                   "High-quality voice data is not downloaded yet. Tap below and download the Tamil and English (India) voices, then return to this page."),
+                                color = Color(0xFFFFB74D), fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            GradientButton(t("குரல் தரவைப் பதிவிறக்கு",
+                                             "Download voice data")) {
+                                AgentVoice.openVoiceDataDownload(this@MainActivity)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            GradientButton(t("குரல் அமைப்புகள்", "Voice settings")) {
+                                AgentVoice.openTtsSettings(this@MainActivity)
                             }
                         }
                     }

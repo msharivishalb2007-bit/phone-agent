@@ -128,9 +128,7 @@ class BackgroundService : Service() {
         } catch (e: Exception) {
             try { startForeground(1, notif) } catch (_: Exception) {}
         }
-        tts = TextToSpeech(this) { s ->
-            if (s == TextToSpeech.SUCCESS) AgentVoice.apply(this, tts)
-        }
+        tts = AgentVoice.create(this) { ready, _ -> tts = ready }
         running = true
         Prefs.log(this, "DEMO CHECK: Hey Nilara > open WhatsApp > scroll reel > play chess/car game > copy text > stop")
         try { registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF)) } catch (_: Exception) {}

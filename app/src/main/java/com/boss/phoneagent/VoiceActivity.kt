@@ -26,9 +26,7 @@ class VoiceActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tts = TextToSpeech(this) { s ->
-            if (s == TextToSpeech.SUCCESS) AgentVoice.apply(this, tts)
-        }
+        tts = AgentVoice.create(this) { ready, _ -> tts = ready }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(
