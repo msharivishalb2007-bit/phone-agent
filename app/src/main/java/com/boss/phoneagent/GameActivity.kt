@@ -24,7 +24,9 @@ import kotlin.random.Random
 class GameActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { RunnerGame() }
+        // Sample jump game DISABLED: it kept opening over real games
+        // when the user said "game" (reported bug). Never launch it.
+        finish()
     }
 }
 

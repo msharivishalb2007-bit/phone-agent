@@ -35,7 +35,10 @@ object CommandEngine {
                 .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
                 .map { pm.getApplicationLabel(it).toString() to it.packageName }
         } catch (e: Exception) { emptyList() }
+        // NEVER offer Nilara itself (or its sample jump game) as a
+        // launch candidate: "game" opened our own package (bug).
         return (fromQuery + fromAll).distinctBy { it.second }
+            .filter { it.second != c.packageName }
             .sortedBy { it.first.lowercase() }
     }
 
@@ -54,8 +57,18 @@ object CommandEngine {
      */
     fun normalizeTanglish(rawCmd: String): String {
         var c = " " + rawCmd.lowercase().trim() + " "
+        // Recognizer mishearings of "veladu" (reported: "ladies game").
+        for ((k, v) in linkedMapOf(
+            "ladies game" to "play game", "laydies game" to "play game",
+            "ledis game" to "play game", "veladi game" to "play game",
+            "game aadalam" to "play game", "game aadu" to "play game"))
+            c = c.replace(" $k ", " $v ")
         val map = linkedMapOf(
             "veladunga" to "play", "veladu" to "play", "vilayadu" to "play",
+            "veladi" to "play", "vilayadi" to "play", "velayadi" to "play",
+            "veladalam" to "play", "vilayadalam" to "play",
+            "velayadalam" to "play", "velayadunga" to "play",
+            "vilayadunga" to "play", "aadu" to "play",
             "velayadu" to "play", "vilayaadu" to "play", "velaadhu" to "play",
             "thiranga" to "open", "thira" to "open", "thirandhu" to "open",
             "mudunga" to "close", "mudu" to "close",
@@ -109,6 +122,7 @@ object CommandEngine {
                 "volume","brightness","recents","split screen","screenshot",
                 "lock screen","play","select","tap","click","long press",
                 "like","comment","repost","save","share","heart","bookmark",
+                "game","chess","checkmate","விளையாட்டு","சதுரங்கம்",
                 "லைக்","கமெண்ட்","சேமி",
                 "swipe","zoom","pinch","drag","வைஃபை","புளூடூத்","அறிவிப்பு",
                 "விளையாடு","தேர்ந்தெடு","அழுத்து").any { it in cmd }
@@ -344,6 +358,12 @@ object CommandEngine {
             isPlayButtonIntent(cmd) -> {
                 if (hand == null) needAccess(::r) else tapTarget(c, "play", ::r)
             }
+            // Game play BEFORE select/open: "play chess", bare "game",
+            // "ladies game" (veladu misheard) play the FOREGROUND game.
+            // Never launch our own sample game (reported bug).
+            isGamePlayIntent(c, cmd) -> {
+                if (hand == null) needAccess(::r) else playFlow(c, cmd, ::r)
+            }
             listOf("select", "tap", "click", "go into", "go to", "enter",
                    "தேர்ந்தெடு", "அழுத்து", "உள்ளே போ", "ulla po").any { it in cmd } -> {
                 val q = extractTarget(cmd)
@@ -374,11 +394,6 @@ object CommandEngine {
                     if (torchOn) r("டார்ச் இயக்கினேன்", "Torch on") else r("டார்ச் அணைத்தேன்", "Torch off")
                 }
             }
-            listOf("game", "விளையாட்டு").any { it in cmd } &&
-                listOf("open", "திற", "play", "விளையாடு", "veladu").none { it in cmd } -> {
-                AppLauncher.launchIntent(c, Intent(c, GameActivity::class.java),
-                    "Game", c.packageName, "விளையாட்டைத் திறந்தேன்", "Opened the game", ::r)
-            }
             listOf("swipe left", "இடது").any { it in cmd } -> { hand?.swipeLeft(); r("இடது", "Swiped left") }
             listOf("swipe right", "வலது").any { it in cmd } -> { hand?.swipeRight(); r("வலது", "Swiped right") }
             listOf("swipe up").any { it in cmd } -> { hand?.scrollDown(); r("மேலே", "Swiped up") }
@@ -406,9 +421,6 @@ object CommandEngine {
                         tapTarget(c, q, ::r)
                     else -> openNamedApp(c, cmd, ::r)
                 }
-            }
-            isGamePlayIntent(c, cmd) -> {
-                if (hand == null) needAccess(::r) else playFlow(c, cmd, ::r)
             }
             else -> generalFallback(c, raw, cmd, ::r)
         }
@@ -843,6 +855,13 @@ object CommandEngine {
         if (words.isEmpty()) return false
         if (words.all { it in setOf("play","veladu","vilayadu","விளையாடு","pannu","panu","do","please") })
             return true
+        // Bare "game" / "game play" / "விளையாட்டு": play what is on
+        // screen, NEVER open the sample jump game (reported bug).
+        if (words.all { it in setOf("game","play","open","விளையாட்டு","விளையாடு",
+                "pannu","panu","do","please","chess","சதுரங்கம்") } &&
+            (words.any { it in setOf("game","விளையாட்டு") } ||
+             (words.any { it in setOf("chess","சதுரங்கம்") } && "open" !in words)))
+            return true
         val gameWords = listOf("game","chess","car","racing","race","buggy",
             "runner","subway","temple","asphalt","drift","விளையாட்டு","சதுரங்கம்","கார்")
         return (listOf("play","விளையாடு","veladu","vilayadu").any { it in cmd } &&
@@ -892,15 +911,23 @@ object CommandEngine {
             (installedApps(c).firstOrNull { it.second == hand.foregroundPackage() }?.first ?: ""))
             .lowercase()
         val mode = when {
-            listOf("chess","சதுரங்கம்").any { it in cmd || it in fgInfo } -> "chess"
+            listOf("chess","checkmate","lichess","சதுரங்கம்").any { it in cmd || it in fgInfo } -> "chess"
             listOf("car","racing","race","buggy","asphalt","drift","கார்").any { it in cmd || it in fgInfo } -> "car"
             listOf("runner","subway","temple","surfer").any { it in cmd || it in fgInfo } -> "runner"
             else -> "game"
         }
         // Named game app in the command? Open it first, then play.
-        val named = installedApps(c)
-            .filter { it.second != "com.android.vending" }
-            .map { it to scoreApp(it.first, cmd.replace("play","").replace("விளையாடு","")) }
+        // Generic words only ("game", "play chess") must play the
+        // FOREGROUND game, never launch some other app (bug: our own
+        // sample game opened over Chess). Own package is already
+        // excluded from installedApps.
+        val namedQuery = norm(cmd).split(" ").filter { it !in setOf(
+            "play","game","chess","checkmate","car","racing","race","runner",
+            "விளையாடு","விளையாட்டு","சதுரங்கம்","pannu","panu","do","please","open") }
+            .joinToString(" ")
+        val named = if (namedQuery.isBlank()) null else installedApps(c)
+            .filter { it.second != "com.android.vending" && it.second != c.packageName }
+            .map { it to scoreApp(it.first, namedQuery) }
             .filter { it.second >= 70 }.maxByOrNull { it.second }?.first
         fun startIfGame() {
             if (hand.foregroundIsGame()) {

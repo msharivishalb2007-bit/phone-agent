@@ -37,7 +37,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".GameActivity" android:exported="false" />
+        <!-- Sample GameActivity removed: never launch over real games -->
         <activity android:name=".VoiceActivity" android:exported="false"
             android:excludeFromRecents="true" android:launchMode="singleTop" />
         <activity android:name=".LaunchActivity" android:exported="false"

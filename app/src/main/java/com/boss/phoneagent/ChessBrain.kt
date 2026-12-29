@@ -77,7 +77,10 @@ object ChessBrain {
             found += Triple((sq.groupValues[2].toInt() - 1) * 8 +
                 (sq.groupValues[1][0] - 'a'), piece.value, white)
         }
-        if (found.size < 10 || found.none { it.second == 6 }) return false
+        // Require both kings: a partial label set must not replace
+        // the model board with a wrong position.
+        if (found.size < 10 || found.none { it.second == 6 && it.third } ||
+            found.none { it.second == 6 && !it.third }) return false
         board = IntArray(64)
         for ((i, p, w) in found) board[i] = if (w) p else -p
         castling = 0; epSquare = -1
@@ -305,19 +308,26 @@ object ChessBrain {
     }
 
     /**
-     * Choose + commit our move, then internally commit the predicted
-     * best opponent reply so the model board stays plausible when the
-     * real opponent move cannot be read from the screen.
+     * Choose the best move for the USER's side only (white at the
+     * bottom unless the board is flipped). Does NOT commit: the
+     * caller commits only after the tap is verified on screen, so a
+     * failed tap never advances the model into an imaginary game
+     * (reported bug: moves for the wrong side, piece never moved).
      */
-    fun chooseAndCommit(): Move? {
-        if (!whiteToMove) { // opponent prediction was already applied
-            whiteToMove = true
-        }
+    fun chooseMoveFor(userWhite: Boolean): Move? {
+        whiteToMove = userWhite
         val m = bestMove(3) ?: return null
-        commit(m)
-        // Predict opponent reply for the internal model only.
-        val reply = bestMove(2)
-        if (reply != null) commit(reply) else whiteToMove = true
+        val piece = board[m.from]
+        if (piece == 0 || (piece > 0) != userWhite) return null
         return m
+    }
+
+    /** After the opponent's reply is seen on screen (but its move
+     *  cannot be read), commit the predicted best reply so the model
+     *  stays plausible. Never called before the reply happens. */
+    fun predictOpponentAndCommit(opponentWhite: Boolean) {
+        whiteToMove = opponentWhite
+        val reply = bestMove(2)
+        if (reply != null) commit(reply)
     }
 }

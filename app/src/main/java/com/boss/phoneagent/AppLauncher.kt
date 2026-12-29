@@ -41,6 +41,11 @@ object AppLauncher {
     fun canOverlay(c: Context): Boolean = Settings.canDrawOverlays(c)
 
     fun launchApp(c: Context, label: String, pkg: String, r: (String, String) -> Unit) {
+        if (pkg == c.packageName) { // never launch Nilara/sample game
+            Prefs.log(c, "Launch refused: own package $pkg")
+            r("புரியவில்லை, திரும்பச் சொல்லுங்கள்",
+              "I didn't understand, please say again"); return
+        }
         val pm = c.packageManager
         var main = pm.getLaunchIntentForPackage(pkg)
         if (main == null) {
@@ -70,6 +75,12 @@ object AppLauncher {
 
     fun launchIntent(c: Context, intent: Intent, label: String, pkg: String?,
                      successTa: String, successEn: String, r: (String, String) -> Unit) {
+        if (pkg == c.packageName ||
+            intent.component?.packageName == c.packageName) {
+            Prefs.log(c, "LaunchIntent refused: own package")
+            r("புரியவில்லை, திரும்பச் சொல்லுங்கள்",
+              "I didn't understand, please say again"); return
+        }
         val fallbacks = if (pkg == "com.whatsapp") listOf(
             Intent(Intent.ACTION_VIEW, Uri.parse("whatsapp://")).setPackage(pkg),
             Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me")).setPackage(pkg)

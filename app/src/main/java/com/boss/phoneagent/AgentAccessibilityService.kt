@@ -62,6 +62,13 @@ class AgentAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null)
     }
+    /** Firmer tap for canvas boards (60ms taps were ignored by Chess). */
+    fun tapHold(x: Float, y: Float, durationMs: Long = 130): Boolean {
+        lastGestureAt = 0L
+        val path = Path().apply { moveTo(x, y) }
+        return dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build(), null, null)
+    }
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300) {
         if (!gestureAllowed()) return
         val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
@@ -143,12 +150,12 @@ class AgentAccessibilityService : AccessibilityService() {
     /** Is the foreground app a game? Category + known game words. */
     fun foregroundIsGame(): Boolean {
         val pkg = foregroundPackage()
-        if (pkg == packageName) return true // own demo game
+        if (pkg == packageName) return false // own app/sample game: NEVER a game target
         try {
             val info = packageManager.getApplicationInfo(pkg, 0)
             if (info.category == android.content.pm.ApplicationInfo.CATEGORY_GAME) return true
             val label = packageManager.getApplicationLabel(info).toString().lowercase()
-            val words = listOf("chess","car","racing","race","runner","run","game",
+            val words = listOf("chess","checkmate","lichess","car","racing","race","runner","run","game",
                 "buggy","subway","minecraft","free fire","bgmi","pubg","candy",
                 "puzzle","ludo","temple","hill climb","asphalt","drift","snake")
             if (words.any { it in label || it in pkg.lowercase() }) return true
@@ -465,11 +472,29 @@ class AgentAccessibilityService : AccessibilityService() {
 
     // Human-like game play. ONLY started by CommandEngine after a
     // game is verified in the foreground - never random scrolling
-    // on a non-game screen (reported bug).
+    // on a non-game screen (reported bug). Never our own package.
     private var playMode = "game"
     private var chessMoveIndex = 0
+    // Chess turn state: a move is committed to the model ONLY after
+    // the screen verifies it; then we WAIT for the opponent reply
+    // instead of firing imaginary moves every few seconds (bug:
+    // wrong-side h8f7, piece never moved on the real board).
+    private var chessPending: ChessBrain.Move? = null
+    private var chessUserWhite = true
+    private var chessAttempt = 0
+    private var chessSigBefore = ""
+    private var chessSigSelected = ""
+    private var chessSigAfterOurs = ""
+    private var chessStableSig = ""
+    private var chessAwaitingOpponent = false
+    private var chessOpponentPolls = 0
+
     fun startPlaying(mode: String = "game"): Boolean {
         stopPlaying() // clean restart, never stuck "already playing"
+        if (foregroundPackage() == packageName) {
+            Prefs.log(this, "Play refused: own package in foreground")
+            return false
+        }
         playing = true; playMode = mode; chessMoveIndex = 0
         if (mode == "chess") ChessBrain.reset()
         playPackage = foregroundPackage()
@@ -486,11 +511,16 @@ class AgentAccessibilityService : AccessibilityService() {
         schedulePlay()
         return moved
     }
-    fun stopPlaying() { playing = false; playRunnable?.let { handler.removeCallbacks(it) } }
+    fun stopPlaying() {
+        playing = false; playRunnable?.let { handler.removeCallbacks(it) }
+        chessPending = null; chessAwaitingOpponent = false
+    }
     private fun schedulePlay() {
         if (!playing) return
+        if (playMode == "chess" && chessPending != null) return // verify drives
         val delay = when (playMode) {
-            "chess" -> Random.nextLong(1400, 3200)   // think like a human
+            "chess" -> if (chessAwaitingOpponent) 1500L
+                       else Random.nextLong(1600, 3200) // think like a human
             "car" -> Random.nextLong(550, 1200)
             else -> Random.nextLong(550, 1100)
         }
@@ -501,74 +531,285 @@ class AgentAccessibilityService : AccessibilityService() {
                 Prefs.log(this, "Play stopped: screen changed $playPackage -> $fg")
                 stopPlaying(); return@Runnable
             }
-            when (playMode) {
-                "chess" -> chessMove()
-                "car" -> carMove()
-                "runner" -> runnerMove()
-                else -> genericGameMove()
+            if (playMode == "chess") {
+                if (chessAwaitingOpponent) chessOpponentPoll() else chessMove()
+                // chess schedules itself (verify / opponent wait)
+            } else {
+                when (playMode) {
+                    "car" -> carMove()
+                    "runner" -> runnerMove()
+                    else -> genericGameMove()
+                }
+                schedulePlay()
             }
-            schedulePlay()
         }
         playRunnable = r
         handler.postDelayed(r, delay)
     }
-    /** Chess: find the board (largest near-square element or labelled
-     *  squares), play a sensible opening sequence piece->square with
-     *  human pauses. Coordinates from the real board bounds. */
+
+    /** Board signature excluding clocks and our own overlay window. */
+    private fun chessSignature(): String = analyze()
+        .filter { it.label.isNotBlank() &&
+            it.node.packageName?.toString() != packageName &&
+            !Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$").matches(it.label.trim()) }
+        .joinToString("|") { it.label + it.bounds.toShortString() }
+        .hashCode().toString()
+
+    private data class BoardMap(
+        val centres: Map<String, Pair<Float, Float>>,
+        val rect: Rect, val source: String, val userWhite: Boolean)
+
+    private fun median(v: List<Float>): Float =
+        if (v.isEmpty()) 0f else v.sorted()[v.size / 2]
+
+    /**
+     * Locate the REAL board from the accessibility tree (139 elements
+     * in the reported Chess screen, rank labels 8,7,6,5 visible):
+     *  1. square-labelled elements (a1..h8)
+     *  2. rank (1-8) + file (a-h) coordinate labels -> row/column centres
+     *  3. grid of square-sized elements clustered into 8x8 centres
+     *  4. largest near-square element
+     *  5. assumed full-width square (last resort, logged)
+     * The old code always used (5) with a guessed top, so taps landed
+     * on empty middle squares and no piece ever moved.
+     */
+    private fun deriveBoard(els: List<Element>, alternative: Boolean = false): BoardMap {
+        val m = resources.displayMetrics
+        val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
+        // Rank/file label positions (also gives orientation).
+        val rankY = mutableMapOf<Int, Float>(); val rankX = mutableMapOf<Int, Float>()
+        for (rank in 1..8) {
+            val cand = els.filter { it.label.trim() == rank.toString() &&
+                it.bounds.width() < w * 0.15 && it.bounds.height() < h * 0.10 }
+            if (cand.isNotEmpty()) {
+                rankY[rank] = median(cand.map { it.bounds.centerY().toFloat() })
+                rankX[rank] = median(cand.map { it.bounds.centerX().toFloat() })
+            }
+        }
+        val fileX = mutableMapOf<Int, Float>()
+        for (f in 0..7) {
+            val cand = els.filter { it.label.trim().lowercase() == ('a' + f).toString() &&
+                it.bounds.width() < w * 0.15 && it.bounds.height() < h * 0.10 }
+            if (cand.isNotEmpty())
+                fileX[f] = median(cand.map { it.bounds.centerX().toFloat() })
+        }
+        val userWhite = when {
+            rankY.containsKey(1) && rankY.containsKey(8) -> rankY[1]!! > rankY[8]!!
+            rankY.size >= 2 -> {
+                val ks = rankY.keys.sorted()
+                rankY[ks.first()]!! > rankY[ks.last()]!! // rank grows upward
+            }
+            else -> true
+        }
+        fun rectOf(centres: Map<String, Pair<Float, Float>>, cell: Float): Rect {
+            val xs = centres.values.map { it.first }; val ys = centres.values.map { it.second }
+            return Rect((xs.min() - cell / 2).toInt(), (ys.min() - cell / 2).toInt(),
+                (xs.max() + cell / 2).toInt(), (ys.max() + cell / 2).toInt())
+        }
+        fun centresFrom(xs: (Int) -> Float, ys: (Int) -> Float): Map<String, Pair<Float, Float>> {
+            val out = mutableMapOf<String, Pair<Float, Float>>()
+            for (f in 0..7) for (r in 1..8)
+                out["${'a' + f}$r"] = xs(f) to ys(r)
+            return out
+        }
+        // 1) Square-labelled elements.
+        val squares = els.filter {
+            Regex("^[a-h][1-8]$").matches(it.label.trim().lowercase()) }
+            .distinctBy { it.label.trim().lowercase() }
+        if (!alternative && squares.size >= 24) {
+            val centres = squares.associate { it.label.trim().lowercase() to
+                (it.bounds.centerX().toFloat() to it.bounds.centerY().toFloat()) }
+            if (centres.size >= 24) {
+                val cell = median(squares.map { it.bounds.width().toFloat() })
+                // Fill any missing squares from the labelled grid span.
+                val full = if (centres.size == 64) centres else {
+                    val xs = (0..7).map { f -> centres.entries
+                        .filter { it.key[0] == 'a' + f }.map { it.value.first } }
+                    val ys = (1..8).map { r -> centres.entries
+                        .filter { it.key[1] == '0' + r }.map { it.value.second } }
+                    if (xs.all { it.isNotEmpty() } && ys.all { it.isNotEmpty() })
+                        centresFrom({ f -> median(xs[f]) }, { r -> median(ys[r - 1]) })
+                    else centres
+                }
+                return BoardMap(full, rectOf(full, cell), "square-labels(${squares.size})", userWhite)
+            }
+        }
+        // 2) Rank/file coordinate labels.
+        if (!alternative && rankY.size >= 5) {
+            val ks = rankY.keys.sorted()
+            val cellH = kotlin.math.abs(rankY[ks.last()]!! - rankY[ks.first()]!!) /
+                maxOf(1, ks.last() - ks.first())
+            fun yOf(rank: Int): Float = rankY[rank] ?:
+                (rankY[ks.first()]!! + (rank - ks.first()) *
+                    (if (userWhite) -cellH else cellH))
+            val centres = if (fileX.size >= 5) {
+                val fs = fileX.keys.sorted()
+                val cellW = kotlin.math.abs(fileX[fs.last()]!! - fileX[fs.first()]!!) /
+                    maxOf(1, fs.last() - fs.first())
+                fun xOf(f: Int): Float = fileX[f] ?:
+                    (fileX[fs.first()]!! + (f - fs.first()) *
+                        (if (userWhite) cellW else -cellW))
+                centresFrom(::xOf, ::yOf)
+            } else {
+                // No file labels: chess boards are full-width; columns
+                // from screen width, rows from the real rank labels.
+                val cellW = w / 8f
+                centresFrom({ f -> cellW * ((if (userWhite) f else 7 - f) + 0.5f) }, ::yOf)
+            }
+            Prefs.log(this, "Chess board labels ranks=$rankY files=$fileX")
+            return BoardMap(centres, rectOf(centres, cellH),
+                "rank/file-labels(r=${rankY.size},f=${fileX.size})", userWhite)
+        }
+        // 3) Grid cluster of square-sized elements (squares/pieces).
+        val gridEls = els.filter {
+            val bw = it.bounds.width().toFloat(); val bh = it.bounds.height().toFloat()
+            bw in w * 0.07f..w * 0.18f && bh in w * 0.07f..w * 0.18f &&
+                it.bounds.centerY() in (h * 0.08f).toInt()..(h * 0.92f).toInt() }
+        fun clusters(values: List<Float>, tol: Float): List<Float> {
+            val out = mutableListOf<MutableList<Float>>()
+            for (v in values.sorted()) {
+                val last = out.lastOrNull()
+                if (last != null && v - last.average() < tol) last += v
+                else out += mutableListOf(v)
+            }
+            return out.filter { it.size >= 3 }
+                .sortedByDescending { it.size }.take(8)
+                .map { median(it) }.sorted()
+        }
+        val colX = clusters(gridEls.map { it.bounds.centerX().toFloat() }, w * 0.035f)
+        val rowY = clusters(gridEls.map { it.bounds.centerY().toFloat() }, w * 0.035f)
+        if (colX.size >= 7 && rowY.size >= 7 && colX.size == 8 && rowY.size == 8) {
+            val centres = centresFrom(
+                { f -> colX[if (userWhite) f else 7 - f] },
+                { r -> rowY[if (userWhite) 8 - r else r - 1] })
+            return BoardMap(centres, rectOf(centres, w / 8f),
+                "grid-cluster(${gridEls.size})", userWhite)
+        }
+        // 4) Largest near-square element.
+        val board = els.filter {
+            val bw = it.bounds.width(); val bh = it.bounds.height()
+            bw > w * 0.55 && bh > bw * 0.8 && bh < bw * 1.25
+        }.maxByOrNull { it.bounds.width().toLong() * it.bounds.height() }
+        val b = board?.bounds ?: Rect(0,
+            ((h - w) / 2 - h * 0.06f).toInt().coerceAtLeast(0), w.toInt(),
+            ((h - w) / 2 - h * 0.06f).toInt().coerceAtLeast(0) + w.toInt())
+        val cellW = b.width() / 8f; val cellH = b.height() / 8f
+        val centres = centresFrom(
+            { f -> b.left + cellW * ((if (userWhite) f else 7 - f) + 0.5f) },
+            { r -> if (userWhite) b.bottom - cellH * (r - 0.5f)
+                   else b.top + cellH * (r - 0.5f) })
+        return BoardMap(centres, b,
+            if (board != null) "largest-square" else "assumed-fullwidth", userWhite)
+    }
+
+    /** Chess: locate real board, move ONLY the user's side (white at
+     *  bottom), verify on screen, retry drag/alternative coords,
+     *  commit only when verified, then wait for opponent reply. */
     private fun chessMove(): Boolean {
+        if (chessPending != null) return true // verification in flight
         val els = analyze()
-        // Labelled squares (e2, d4...) exposed by some chess apps.
-        val squares = els.filter { Regex("^[a-h][1-8]$").matches(it.label.trim().lowercase()) }
-        // Analytic engine: sync from screen labels if exposed, then
-        // legal-move search (captures/threats/centre/king safety).
-        if (ChessBrain.trySyncFromLabels(els.map { it.label }))
+        if (ChessBrain.trySyncFromLabels(els.map { it.text + " " + it.desc }))
             Prefs.log(this, "Chess board synced from screen labels")
-        val chosen = ChessBrain.chooseAndCommit()
+        val map = deriveBoard(els)
+        chessUserWhite = map.userWhite
+        val chosen = ChessBrain.chooseMoveFor(chessUserWhite)
         if (chosen == null) {
-            Prefs.log(this, "Chess: no legal move (mate/stalemate?)")
+            Prefs.log(this, "Chess: no legal move for user side white=$chessUserWhite")
             return false
+        }
+        chessPending = chosen; chessAttempt = 0
+        chessSigBefore = chessSignature(); chessSigSelected = chessSigBefore
+        Prefs.log(this, "Chess board source=${map.source} rect=${map.rect} " +
+            "userWhite=$chessUserWhite elements=${els.size} " +
+            "visible=${els.map { it.label }.filter { it.isNotBlank() }.distinct().take(10)}")
+        Prefs.log(this, "Chess analysis chose ${chosen.uci()} " +
+            "eval=${ChessBrain.evaluate(ChessBrain.board)}")
+        performChessAttempt(map)
+        return true
+    }
+
+    private fun performChessAttempt(map: BoardMap) {
+        val move = chessPending ?: return
+        val fromSq = ChessBrain.Move.sq(move.from)
+        val toSq = ChessBrain.Move.sq(move.to)
+        val from = map.centres[fromSq]; val to = map.centres[toSq]
+        if (from == null || to == null) {
+            Prefs.log(this, "Chess: no centre for $fromSq->$toSq source=${map.source}")
+            chessPending = null; stopPlaying(); return
         }
         chessMoveIndex++
-        val move = ChessBrain.Move.sq(chosen.from) to ChessBrain.Move.sq(chosen.to)
-        Prefs.log(this, "Chess analysis chose ${chosen.uci()} eval=${ChessBrain.evaluate(ChessBrain.board)}")
-        fun centreOf(sq: String): Pair<Float, Float>? {
-            squares.firstOrNull { it.label.trim().lowercase() == sq }?.let {
-                return it.bounds.centerX().toFloat() to it.bounds.centerY().toFloat() }
-            // Board = largest near-square visible element.
-            val m = resources.displayMetrics
-            val board = els.filter {
-                val w = it.bounds.width(); val h = it.bounds.height()
-                w > m.widthPixels * 0.55 && h > w * 0.8 && h < w * 1.25
-            }.maxByOrNull { it.bounds.width().toLong() * it.bounds.height() }
-            // Canvas boards expose NO element: assume the standard
-            // full-width square board, centred a little above middle.
-            val b = board?.bounds ?: Rect(0,
-                ((m.heightPixels - m.widthPixels) / 2 - m.heightPixels * 0.06f).toInt()
-                    .coerceAtLeast(0),
-                m.widthPixels,
-                ((m.heightPixels - m.widthPixels) / 2 - m.heightPixels * 0.06f).toInt()
-                    .coerceAtLeast(0) + m.widthPixels)
-            if (board == null) Prefs.log(this, "Chess: canvas board assumed $b")
-            val file = sq[0] - 'a'; val rank = sq[1] - '1'
-            val cellW = b.width() / 8f; val cellH = b.height() / 8f
-            // White at bottom (rank 1 at bottom). Human jitter inside cell.
-            val jx = Random.nextDouble(-0.18, 0.18).toFloat() * cellW
-            val jy = Random.nextDouble(-0.18, 0.18).toFloat() * cellH
-            return (b.left + cellW * (file + 0.5f) + jx) to
-                   (b.bottom - cellH * (rank + 0.5f) + jy)
+        Prefs.log(this, "Chess move $fromSq->$toSq attempt=$chessAttempt " +
+            "source=${map.source} from=$from to=$to")
+        if (chessAttempt == 0) {
+            // Tap piece (firm 130ms), pause, tap destination centre.
+            tapHold(from.first, from.second, 130)
+            handler.postDelayed({
+                if (!playing || chessPending != move) return@postDelayed
+                chessSigSelected = chessSignature()
+                tapHold(to.first, to.second, 130)
+                handler.postDelayed({ verifyChessMove(move) }, 1100)
+            }, 650)
+        } else {
+            // Retry as a drag (many chess apps accept drag, not tap-tap).
+            chessSigSelected = chessSigBefore
+            lastGestureAt = 0L
+            swipe(from.first, from.second, to.first, to.second, 500)
+            handler.postDelayed({ verifyChessMove(move) }, 1200)
         }
-        val from = centreOf(move.first); val to = centreOf(move.second)
-        if (from == null || to == null) {
-            Prefs.log(this, "Chess: board not found, waiting (no random taps)")
-            return false
+    }
+
+    private fun verifyChessMove(move: ChessBrain.Move) {
+        if (!playing || chessPending != move) return
+        val sigNow = chessSignature()
+        if (sigNow != chessSigBefore && sigNow != chessSigSelected) {
+            Prefs.log(this, "Chess move ${move.uci()} VERIFIED attempt=$chessAttempt")
+            ChessBrain.commit(move)
+            chessPending = null
+            chessSigAfterOurs = sigNow; chessStableSig = ""
+            chessAwaitingOpponent = true; chessOpponentPolls = 0
+            schedulePlay()
+            return
         }
-        Prefs.log(this, "Chess move ${move.first}->${move.second} from=$from to=$to")
-        lastGestureAt = 0L
-        val ok = tap(from.first, from.second)
-        handler.postDelayed({
-            if (playing) { lastGestureAt = 0L; tap(to.first, to.second) }
-        }, Random.nextLong(400, 800))
-        return ok
+        if (chessAttempt < 2) {
+            chessAttempt++
+            chessSigBefore = chessSignature(); chessSigSelected = chessSigBefore
+            val map = deriveBoard(analyze(), alternative = chessAttempt == 2)
+            Prefs.log(this, "Chess move ${move.uci()} not verified, " +
+                "retry attempt=$chessAttempt source=${map.source} rect=${map.rect}")
+            performChessAttempt(map)
+        } else {
+            Prefs.log(this, "Chess move ${move.uci()} NOT verified after 3 attempts; " +
+                "stopping (model not advanced). Send Command history screenshot")
+            chessPending = null
+            stopPlaying()
+        }
+    }
+
+    private fun chessOpponentPoll() {
+        val sig = chessSignature()
+        if (sig == chessSigAfterOurs) {
+            chessOpponentPolls++
+            if (chessOpponentPolls % 20 == 0)
+                Prefs.log(this, "Chess waiting opponent reply polls=$chessOpponentPolls")
+            schedulePlay(); return
+        }
+        chessOpponentPolls++
+        if (sig != chessStableSig || chessOpponentPolls < 2) {
+            // Opponent animating / status just changed; let it settle
+            // so we never tap during the computer's turn.
+            chessStableSig = sig; schedulePlay(); return
+        }
+        // Opponent reply seen and settled: sync real board if labels
+        // expose it, else commit predicted reply, then our next move.
+        chessAwaitingOpponent = false
+        val els = analyze()
+        if (ChessBrain.trySyncFromLabels(els.map { it.text + " " + it.desc }))
+            Prefs.log(this, "Chess opponent reply synced from labels")
+        else {
+            ChessBrain.predictOpponentAndCommit(!chessUserWhite)
+            Prefs.log(this, "Chess opponent reply detected, predicted in model")
+        }
+        schedulePlay()
     }
     /** Car/racing: steer with timed lane swipes, occasional brake/
      *  boost tap on visible controls, human mistakes. */

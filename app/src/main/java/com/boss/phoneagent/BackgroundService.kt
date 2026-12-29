@@ -406,7 +406,9 @@ class BackgroundService : Service() {
                 val words = arrayListOf("Hey Nilara", "reels like pannu",
                     "game veladu", "wifi on pannu", "comment section open pannu",
                     "scroll pannu", "open whatsapp", "play chess", "save pannu",
-                    "repost pannu", "adutha reel", "niruthu")
+                    "repost pannu", "adutha reel", "niruthu", "veladu",
+                    "vilayadu", "velayadu", "chess veladu", "car game veladu",
+                    "game vilayadu", "play game")
                 if (commandMode) words.addAll(CommandEngine.installedApps(this@BackgroundService).map { it.first })
                 putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, words)
             }
