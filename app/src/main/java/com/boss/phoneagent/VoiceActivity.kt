@@ -62,9 +62,8 @@ class VoiceActivity : ComponentActivity() {
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     private fun speak(text: String) {
-        BeepSilencer.unmute()
-        AgentVoice.apply(this, tts)
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
+        // Full reply; finishSoon waits for utterance done, never 1.8s cut.
+        AgentVoice.speakFull(this, tts, text) { finishNow() }
     }
 
     private fun listenOnce() {
@@ -136,13 +135,17 @@ class VoiceActivity : ComponentActivity() {
     }
 
     private fun finishSoon() {
+        // Wait for speech to finish (speakFull calls finishNow).
+        // Safety: close after 30s if engine stuck.
+        try { rec?.destroy() } catch (_: Exception) {}
+        window.decorView.postDelayed({ finishNow() }, 30000)
+    }
+    private fun finishNow() {
         if (done) return
         done = true
         try { rec?.destroy() } catch (_: Exception) {}
-        window.decorView.postDelayed({
-            tts?.shutdown()
-            finish()
-        }, 1800)
+        tts?.shutdown()
+        finish()
     }
 
     override fun onDestroy() {

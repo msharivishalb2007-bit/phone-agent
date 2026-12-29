@@ -7,6 +7,13 @@ import android.net.Uri
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
+import android.speech.tts.UtteranceProgressListener
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import com.boss.phoneagent.Prefs.chosenVoice
 import com.boss.phoneagent.Prefs.tamil
 import java.util.Locale
@@ -161,6 +168,82 @@ object AgentVoice {
         tts.setSpeechRate(0.92f)
         tts.setPitch(if (male) 0.98f else 1.05f)
         Prefs.log(c, "Voice: call message voice=${best?.name}")
+    }
+
+    private var focusReq: AudioFocusRequest? = null
+
+    /**
+     * Speak the FULL reply, sentence-chunked with QUEUE_ADD, and call
+     * [onDone] only when the last chunk finishes (or errors / safety
+     * timeout). Nothing may restart the recognizer before onDone:
+     * recognizer start + beep-mute was cutting every reply at ~1.5s.
+     */
+    fun speakFull(c: Context, tts: TextToSpeech?, text: String, onDone: () -> Unit) {
+        if (tts == null || text.isBlank()) { onDone(); return }
+        BeepSilencer.unmute()
+        apply(c, tts)
+        try {
+            val am = c.getSystemService(AudioManager::class.java)
+            focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .build()
+            am.requestAudioFocus(focusReq!!)
+        } catch (_: Exception) {}
+        val chunks = chunk(text)
+        var remaining = chunks.size
+        var finished = false
+        val handler = Handler(Looper.getMainLooper())
+        fun finish() {
+            if (finished) return; finished = true
+            try {
+                val am = c.getSystemService(AudioManager::class.java)
+                focusReq?.let { am.abandonAudioFocusRequest(it) }
+            } catch (_: Exception) {}
+            Prefs.log(c, "TTS done chars=${text.length} chunks=${chunks.size}")
+            onDone()
+        }
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) {
+                handler.post { if (--remaining <= 0) finish() }
+            }
+            @Deprecated("deprecated") override fun onError(id: String?) {
+                handler.post { if (--remaining <= 0) finish() }
+            }
+            override fun onError(id: String?, code: Int) {
+                handler.post { if (--remaining <= 0) finish() }
+            }
+            override fun onStop(id: String?, interrupted: Boolean) {
+                handler.post { finish() }
+            }
+        })
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+        chunks.forEachIndexed { i, chunk ->
+            val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val res = tts.speak(chunk, mode, params, "agent-$i")
+            if (res != TextToSpeech.SUCCESS) handler.post { if (--remaining <= 0) finish() }
+        }
+        // Safety only for a stuck engine: ~110ms/char + 5s, never 1.5s.
+        handler.postDelayed({ finish() }, text.length * 110L + 5000L)
+        Prefs.log(c, "TTS speak chars=${text.length} chunks=${chunks.size}")
+    }
+
+    private fun chunk(text: String): List<String> {
+        val out = mutableListOf<String>()
+        var rest = text.trim()
+        while (rest.length > 180) {
+            var cut = rest.lastIndexOfAny(charArrayOf('.', '!', '?', '।'), 180)
+            if (cut < 60) cut = rest.lastIndexOf(' ', 180)
+            if (cut < 60) cut = 180
+            out += rest.substring(0, cut + 1).trim()
+            rest = rest.substring(cut + 1).trim()
+        }
+        if (rest.isNotBlank()) out += rest
+        return out.ifEmpty { listOf(text) }
     }
 
     fun friendlyName(v: Voice, index: Int = 0): String {

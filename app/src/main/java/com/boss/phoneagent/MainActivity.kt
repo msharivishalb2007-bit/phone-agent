@@ -104,8 +104,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyVoice() = AgentVoice.apply(this, if (::tts.isInitialized) tts else null)
     private fun speak(text: String) {
-        BeepSilencer.unmute()
-        if (::tts.isInitialized) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agent")
+        if (::tts.isInitialized) AgentVoice.speakFull(this, tts, text) {}
     }
 
     private fun accessibilityOn(): Boolean = try {
@@ -121,6 +120,7 @@ class MainActivity : ComponentActivity() {
             requestNeededPermissions(); onError(); return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { onError(); return }
+        if (::tts.isInitialized && tts.isSpeaking) tts.stop() // user tapped orb = explicit interrupt
         val rec = SpeechRecognizer.createSpeechRecognizer(this)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)

@@ -58,6 +58,7 @@ class BackgroundService : Service() {
     private var savedMusicVolume = -1
     private var mediaDucked = false
     private var speakStartedAt = 0L
+    @Volatile private var speaking = false
 
     private fun duckMedia() {
         BeepSilencer.unmute() // settle any beep-mute before reading volume
@@ -151,16 +152,20 @@ class BackgroundService : Service() {
         super.onDestroy()
     }
 
-    private fun speak(text: String) {
-        if (text.isBlank()) return
-        BeepSilencer.unmute() // agent's own voice must never be muted
-        AgentVoice.apply(this, tts)
-        // Never read the whole screen aloud: long replies blocked the
-        // next command. Cap speech; full text stays in the log.
-        val spoken = if (text.length > 140) text.take(140) else text
-        if (spoken.length < text.length) Prefs.log(this, "TTS capped ${text.length}->140 chars")
+    private fun speak(text: String, onDone: (() -> Unit)? = null) {
+        if (text.isBlank()) { onDone?.invoke(); return }
+        // Full reply, never capped/cut. Recognizer stays OFF while
+        // speaking (listen() waits on `speaking`); it resumes only in
+        // onDone, after the last utterance finishes.
+        speaking = true
         speakStartedAt = System.currentTimeMillis()
-        tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "agent")
+        stopRecognizer()
+        AgentVoice.speakFull(this, tts, text) {
+            speaking = false
+            OrbOverlay.state = OrbOverlay.LISTENING
+            onDone?.invoke()
+            if (sessionActive && !executing) scheduleRestart(250)
+        }
     }
 
     private fun norm(x: String) =
@@ -184,6 +189,7 @@ class BackgroundService : Service() {
 
     private fun endSession() {
         sessionActive = false
+        if (speaking) { speaking = false; try { tts?.stop() } catch (_: Exception) {} }
         LocalLlm.cancel()
         awaitingCommand = false
         restoreMedia()
@@ -287,8 +293,6 @@ class BackgroundService : Service() {
             scheduleRestart(400)
         } else {
             speak(if (tamil) "சொல்லுங்கள்" else "Tell me")
-            OrbOverlay.state = OrbOverlay.LISTENING
-            scheduleRestart(350)
         }
     }
 
@@ -313,11 +317,13 @@ class BackgroundService : Service() {
             Prefs.log(this, "Result: $result")
             OrbOverlay.state = OrbOverlay.SPEAKING
             handler.removeCallbacks(safety)
-            speak(result)
-            executing = false
-            // Resume listening only after the reply; listen() also
-            // waits while TTS is speaking.
-            if (sessionActive) scheduleRestart(120)
+            if (result.isBlank()) {
+                executing = false
+                if (sessionActive) scheduleRestart(200)
+            } else speak(result) {
+                executing = false
+                if (sessionActive) scheduleRestart(250)
+            }
         }
         // Safety: never let a missing callback wedge the session.
         handler.removeCallbacks(safety)
@@ -338,15 +344,17 @@ class BackgroundService : Service() {
         // Never restart the recognizer over a running command or the
         // agent's own reply.
         if (executing) { scheduleRestart(250); return }
-        // Wait for the (capped, short) reply, but never longer than
-        // 1.5s: a long reply must not block the next command, and
-        // starting the mic over our own "Back/Home/Next" reply would
-        // self-trigger.
-        if (tts?.isSpeaking == true &&
-            System.currentTimeMillis() - speakStartedAt < 1500) {
-            scheduleRestart(200); return
+        // NEVER interrupt our own reply. The old 1.5s cap stopped TTS
+        // mid-sentence on every long reply (game analysis, read).
+        // Mic stays off until utterance onDone clears `speaking`;
+        // that also prevents self-triggering on our own voice.
+        // Only a stuck engine (>45s) is force-cleared.
+        if (speaking || tts?.isSpeaking == true) {
+            if (System.currentTimeMillis() - speakStartedAt > 45000) {
+                Prefs.log(this, "TTS stuck >45s, clearing")
+                speaking = false; try { tts?.stop() } catch (_: Exception) {}
+            } else { scheduleRestart(300); return }
         }
-        if (tts?.isSpeaking == true) tts?.stop() // interruptible
         // Reels/media: WAKE listening pauses during playback so reel
         // speech can never trigger the agent. But once a session is
         // active (hey + voice already matched), keep command listening
