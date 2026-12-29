@@ -109,7 +109,7 @@ object CommandEngine {
 
     fun execute(c: Context, raw: String, speakIn: (String) -> Unit) {
         val cmd = normalizeTanglish(raw)
-        val instant = listOf("scroll", "next", "like", "back", "home", "torch",
+        val instant = CallAssistant.isIntent(cmd) || listOf("scroll", "next", "like", "back", "home", "torch",
             "battery", "stop", "previous", "go home", "go back", "adutha",
             "அடுத்த", "பின்னாடி", "டார்ச்", "நிறுத்து")
             .any { cmd == it || cmd.startsWith("$it ") } ||
@@ -169,6 +169,12 @@ object CommandEngine {
         lastCmdNorm = cmd; lastCmdAt = nowMs
         // Any new command stops game-play / auto gestures immediately.
         if (!isGamePlayIntent(c, cmd)) hand?.stopPlaying()
+
+        // Busy-call assistant first: ring time is short, and this
+        // must never fall into the outgoing-call branch below.
+        if (CallAssistant.isIntent(raw) || CallAssistant.isIntent(cmd)) {
+            CallAssistant.execute(c, speak); return
+        }
 
         // pending confirmation (send / call / emergency)
         if (c.pendingAction.isNotBlank()) {

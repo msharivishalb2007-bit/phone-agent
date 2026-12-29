@@ -149,6 +149,20 @@ object AgentVoice {
         tts.setPitch(if (male) 0.98f else 1.05f)
     }
 
+    /** English voice for the busy-call message, whatever the UI language. */
+    fun applyEnglish(c: Context, tts: TextToSpeech?) {
+        if (tts == null) return
+        tts.language = Locale("en", "IN")
+        val best = tts.voices
+            ?.filter { it.locale.language == "en" && isInstalledOffline(it) }
+            ?.maxByOrNull { score(it) }
+        if (best != null) tts.voice = best
+        val male = best?.name?.lowercase()?.let { "male" in it && "female" !in it } == true
+        tts.setSpeechRate(0.92f)
+        tts.setPitch(if (male) 0.98f else 1.05f)
+        Prefs.log(c, "Voice: call message voice=${best?.name}")
+    }
+
     fun friendlyName(v: Voice, index: Int = 0): String {
         val n = v.name.lowercase()
         val kind = when {

@@ -31,6 +31,16 @@ object Prefs {
     var Context.chosenVoice: String
         get() = sp(this).getString("chosenVoice", "") ?: ""
         set(v) { sp(this).edit().putString("chosenVoice", v).apply() }
+    // Owner name spoken by the busy-call assistant. Falls back to the
+    // enrolled voice name the user typed in Settings.
+    var Context.ownerName: String
+        get() {
+            val v = sp(this).getString("ownerName", "")?.trim() ?: ""
+            if (v.isNotBlank()) return v
+            return voicePrints(this).firstOrNull()?.first
+                ?.takeUnless { it.matches(Regex("(?i)voice \\d+")) } ?: ""
+        }
+        set(v) { sp(this).edit().putString("ownerName", v.trim()).apply() }
     var Context.pendingAction: String
         get() = sp(this).getString("pending", "") ?: ""
         set(v) { sp(this).edit().putString("pending", v).apply() }

@@ -52,6 +52,7 @@ import com.boss.phoneagent.Prefs.allApps
 import com.boss.phoneagent.Prefs.background
 import com.boss.phoneagent.Prefs.chosenVoice
 import com.boss.phoneagent.Prefs.enabledApps
+import com.boss.phoneagent.Prefs.ownerName
 import com.boss.phoneagent.Prefs.tamil
 import com.boss.phoneagent.Prefs.voiceThreshold
 import com.boss.phoneagent.Prefs.wakeName
@@ -94,6 +95,10 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS)
+            != PackageManager.PERMISSION_GRANTED) perms.add(Manifest.permission.ANSWER_PHONE_CALLS)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE)
+            != PackageManager.PERMISSION_GRANTED) perms.add(Manifest.permission.READ_PHONE_STATE)
         if (perms.isNotEmpty()) ActivityCompat.requestPermissions(this, perms.toTypedArray(), 1)
     }
 
@@ -604,6 +609,7 @@ class MainActivity : ComponentActivity() {
     private fun SettingsTab(t: (String, String) -> String, resumeTick: Int) {
         var bg by remember { mutableStateOf(background) }
         var wake by remember { mutableStateOf(wakeName) }
+        var owner by remember { mutableStateOf(ownerName) }
         var prints by remember { mutableStateOf(Prefs.voicePrints(this)) }
         var voiceName by remember { mutableStateOf("") }
         var enrolling by remember { mutableStateOf(false) }
@@ -639,6 +645,13 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(12.dp))
                     AgentField(wake, { wake = it; wakeName = it },
                         t("எழுப்பும் பெயர் (Hey ...)", "Wake name (Hey ...)"))
+                    Spacer(Modifier.height(12.dp))
+                    AgentField(owner, { owner = it; ownerName = it },
+                        t("உங்கள் பெயர்", "Your name"))
+                    Spacer(Modifier.height(6.dp))
+                    Text(t("அழைப்பு வரும்போது \"I am busy, take call\" என்று சொன்னால், இந்தப் பெயரைச் சொல்லி நீங்கள் வேலையில் பிஸி என்று பதில் சொல்லி அழைப்பை முடிக்கும். நீங்கள் சொல்லாமல் எந்த அழைப்பையும் எடுக்காது.",
+                           "When a call rings, say \"I am busy, take call\" and Nilara answers, says it is your AI assistant using this name, that you are busy at work, asks them to call later, and ends the call. It never answers a call without your command."),
+                        color = TextDim, fontSize = 12.sp)
                     Spacer(Modifier.height(16.dp))
                     Text(t("உங்கள் குரல் பதிவு", "Your voice enrollment"),
                         color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -671,6 +684,9 @@ class MainActivity : ComponentActivity() {
                             runOnUiThread {
                                 enrolling = false
                                 if (avg != null && samples.size >= 2) {
+                                    if (voiceName.isNotBlank() && ownerName.isBlank()) {
+                                        ownerName = voiceName.trim(); owner = ownerName
+                                    }
                                     prints = prints.filter { it.first != name } + (name to avg)
                                     Prefs.saveVoicePrints(this@MainActivity, prints)
                                     enrollStatus = t("குரல் பதிவு செய்யப்பட்டது", "Voice enrolled")
@@ -729,6 +745,19 @@ class MainActivity : ComponentActivity() {
                           "To open apps from the background and work everywhere"))
                     PermissionRow(t("அணுகல் அமைப்பு", "Accessibility"), a11yOn, t) {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+                    PermissionRow(t("அழைப்புக்குப் பதில்", "Answer calls"),
+                        remember(resumeTick) {
+                            ContextCompat.checkSelfPermission(this@MainActivity,
+                                Manifest.permission.ANSWER_PHONE_CALLS) ==
+                                PackageManager.PERMISSION_GRANTED &&
+                            ContextCompat.checkSelfPermission(this@MainActivity,
+                                Manifest.permission.READ_PHONE_STATE) ==
+                                PackageManager.PERMISSION_GRANTED
+                        }, t) {
+                        ActivityCompat.requestPermissions(this@MainActivity,
+                            arrayOf(Manifest.permission.ANSWER_PHONE_CALLS,
+                                Manifest.permission.READ_PHONE_STATE), 3)
                     }
                     PermissionRow(t("மற்ற செயலிகளின் மேல் காட்டு", "Display over other apps"),
                         overlayOk, t) {
