@@ -40,6 +40,22 @@ object OrbOverlay {
             p.shader = SweepGradient(cx, cy, colors + colors[0], null)
             canvas.drawCircle(cx, cy, r, p)
             canvas.restore()
+            // orbital rings like reference (no rays)
+            p.style = Paint.Style.STROKE; p.shader = null
+            canvas.save(); canvas.rotate(t * 360f * speed, cx, cy)
+            p.color = 0xAA86F6FF.toInt(); p.strokeWidth = 1f * d
+            for (deg in floatArrayOf(-30f, 35f, -65f, 15f)) {
+                canvas.save(); canvas.rotate(deg, cx, cy)
+                canvas.drawOval(cx - r * 1.25f, cy - r * 0.45f, cx + r * 1.25f, cy + r * 0.45f, p)
+                canvas.restore()
+            }
+            p.color = 0x9939C9F3.toInt()
+            for (i in 0 until 24) {
+                val a = Math.toRadians((i * 15).toDouble()); val rr = r * 1.55f
+                p.style = Paint.Style.FILL
+                canvas.drawCircle(cx + (rr * kotlin.math.cos(a)).toFloat(), cy + (rr * kotlin.math.sin(a)).toFloat(), 1.2f * d, p)
+            }
+            canvas.restore()
             // RED edge shadow + rim (user requirement)
             p.style = Paint.Style.STROKE
             p.shader = null
@@ -61,7 +77,7 @@ object OrbOverlay {
             val app = c.applicationContext
             val d = app.resources.displayMetrics.density
             val v = Orb(app)
-            val size = (56 * d).toInt()
+            val size = (64 * d).toInt()
             val lp = WindowManager.LayoutParams(
                 size, size,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
