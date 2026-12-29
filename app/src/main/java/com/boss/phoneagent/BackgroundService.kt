@@ -59,6 +59,16 @@ class BackgroundService : Service() {
     private var mediaDucked = false
     private var speakStartedAt = 0L
     @Volatile private var speaking = false
+    // Stop-only barge-in: while Nilara speaks, normal command listening
+    // NEVER resumes and no command/other speech can cut the reply. A
+    // separate stop-only listener accepts ONLY an exact stop/niruthu
+    // utterance; everything else is ignored silently and speech runs
+    // to completion. After stop (or natural finish) normal listening
+    // resumes in the same session.
+    private var stopRecognizer: SpeechRecognizer? = null
+    private var stopListening = false
+    private var speechGeneration = 0
+    private var speakingTextNorm = ""
 
     private fun duckMedia() {
         BeepSilencer.unmute() // settle any beep-mute before reading volume
@@ -140,6 +150,8 @@ class BackgroundService : Service() {
 
     override fun onDestroy() {
         running = false
+        speechGeneration++
+        stopStopListener()
         OrbOverlay.hide()
         try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
@@ -154,18 +166,150 @@ class BackgroundService : Service() {
 
     private fun speak(text: String, onDone: (() -> Unit)? = null) {
         if (text.isBlank()) { onDone?.invoke(); return }
-        // Full reply, never capped/cut. Recognizer stays OFF while
-        // speaking (listen() waits on `speaking`); it resumes only in
-        // onDone, after the last utterance finishes.
+        // Full reply, never capped/cut. Normal recognizer stays OFF
+        // while speaking; it resumes only after the last utterance
+        // finishes OR the owner says stop/niruthu (stop-only listener).
+        val gen = ++speechGeneration
         speaking = true
+        speakingTextNorm = norm(text)
         speakStartedAt = System.currentTimeMillis()
         stopRecognizer()
         AgentVoice.speakFull(this, tts, text) {
+            if (gen != speechGeneration) return@speakFull
+            stopStopListener()
             speaking = false
+            speakingTextNorm = ""
             OrbOverlay.state = OrbOverlay.LISTENING
             onDone?.invoke()
             if (sessionActive && !executing) scheduleRestart(250)
         }
+        // Only inside an owner session may stop barge in. Short
+        // confirmations outside a session simply play to the end.
+        if (sessionActive) handler.postDelayed({
+            if (gen == speechGeneration && speaking) startStopListener(gen)
+        }, 600)
+        // Stuck-engine guard without polling listen() over speech.
+        handler.postDelayed({
+            if (gen == speechGeneration && speaking &&
+                System.currentTimeMillis() - speakStartedAt > 45000) {
+                Prefs.log(this, "TTS stuck >45s, clearing")
+                interruptSpeech(gen, "stuck")
+            }
+        }, 46000)
+    }
+
+    /** Exact stop utterances only. Self-trigger guard: a stop word
+     *  that is itself inside the spoken reply is not accepted bare
+     *  (Nilara hearing herself say "stop" must not cut speech);
+     *  "nilara stop/niruthu" still works in that case. */
+    private fun isStopBargeIn(raw: String): Boolean {
+        if (System.currentTimeMillis() - speakStartedAt < 900) return false
+        val rawNorm = norm(raw)
+        val n = CommandEngine.normalizeTanglish(rawNorm)
+        val reply = speakingTextNorm
+        // Check the RAW word for niruthu: Tanglish normalization maps
+        // it to "stop", which would hide a self-trigger when the
+        // reply itself contains "niruthu".
+        val bare = when {
+            rawNorm in setOf("niruthu", "niruthu pannu", "niruthunga", "நிறுத்து") ->
+                "niruthu" !in reply && "நிறுத்து" !in reply
+            n in setOf("stop", "stop do") -> "stop" !in reply.split(" ")
+            else -> false
+        }
+        if (bare) return true
+        return n in setOf("nilara stop", "hey nilara stop",
+            "nilara niruthu", "hey nilara niruthu", "நிலாரா நிறுத்து")
+    }
+
+    private fun startStopListener(gen: Int) {
+        if (!running || !speaking || gen != speechGeneration || stopListening) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        // NO BeepSilencer here: muting streams would cut Nilara's own
+        // voice. On-device recognizer preferred (no network, quieter).
+        try { stopRecognizer?.destroy() } catch (_: Exception) {}
+        stopRecognizer = if (Build.VERSION.SDK_INT >= 31 &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            else SpeechRecognizer.createSpeechRecognizer(this)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            val lang = if (tamil) "ta-IN" else "en-IN"
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
+            putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES",
+                arrayOf("en-IN", "ta-IN"))
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 450L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 300L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 250L)
+            putExtra("android.speech.extra.SUPPRESS_BEEP", true)
+            if (Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(
+                RecognizerIntent.EXTRA_BIASING_STRINGS,
+                arrayListOf("stop", "niruthu", "நிறுத்து", "nilara stop"))
+        }
+        stopRecognizer?.setRecognitionListener(object : RecognitionListener {
+            private fun restart() {
+                stopListening = false
+                // Non-stop speech/commands/sounds: ignored silently,
+                // speech continues; keep watching only for stop.
+                if (speaking && gen == speechGeneration)
+                    handler.postDelayed({ startStopListener(gen) }, 300)
+            }
+            private fun check(results: Bundle?): Boolean {
+                val matches = results?.getStringArrayList(
+                    SpeechRecognizer.RESULTS_RECOGNITION) ?: return false
+                return matches.any { isStopBargeIn(it) }
+            }
+            override fun onResults(results: Bundle?) {
+                if (check(results)) interruptSpeech(gen, "stop word")
+                else restart()
+            }
+            override fun onPartialResults(p: Bundle?) {
+                if (check(p)) interruptSpeech(gen, "stop word")
+                // else: keep listening, do nothing
+            }
+            override fun onError(error: Int) {
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    stopListening = false; return
+                }
+                restart()
+            }
+            override fun onReadyForSpeech(p: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(r: Float) {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(e: Int, p: Bundle?) {}
+        })
+        try {
+            stopListening = true
+            stopRecognizer?.startListening(intent)
+        } catch (_: Exception) { stopListening = false }
+    }
+
+    private fun stopStopListener() {
+        stopListening = false
+        try { stopRecognizer?.cancel() } catch (_: Exception) {}
+        try { stopRecognizer?.destroy() } catch (_: Exception) {}
+        stopRecognizer = null
+    }
+
+    /** Owner said stop: cut speech NOW, keep the session open, and
+     *  resume normal command listening. Nothing else may do this. */
+    private fun interruptSpeech(gen: Int, why: String) {
+        if (gen != speechGeneration || !speaking) return
+        speechGeneration++ // invalidate speakFull onDone
+        stopStopListener()
+        speaking = false
+        speakingTextNorm = ""
+        executing = false
+        handler.removeCallbacks(safety)
+        try { tts?.stop() } catch (_: Exception) {}
+        Prefs.log(this, "Speech stopped by $why; listening resumes")
+        OrbOverlay.state = OrbOverlay.LISTENING
+        if (sessionActive) scheduleRestart(250)
     }
 
     private fun norm(x: String) =
@@ -189,6 +333,8 @@ class BackgroundService : Service() {
 
     private fun endSession() {
         sessionActive = false
+        speechGeneration++
+        stopStopListener()
         if (speaking) { speaking = false; try { tts?.stop() } catch (_: Exception) {} }
         LocalLlm.cancel()
         awaitingCommand = false
@@ -344,17 +490,11 @@ class BackgroundService : Service() {
         // Never restart the recognizer over a running command or the
         // agent's own reply.
         if (executing) { scheduleRestart(250); return }
-        // NEVER interrupt our own reply. The old 1.5s cap stopped TTS
-        // mid-sentence on every long reply (game analysis, read).
-        // Mic stays off until utterance onDone clears `speaking`;
-        // that also prevents self-triggering on our own voice.
-        // Only a stuck engine (>45s) is force-cleared.
-        if (speaking || tts?.isSpeaking == true) {
-            if (System.currentTimeMillis() - speakStartedAt > 45000) {
-                Prefs.log(this, "TTS stuck >45s, clearing")
-                speaking = false; try { tts?.stop() } catch (_: Exception) {}
-            } else { scheduleRestart(300); return }
-        }
+        // NEVER resume normal listening over our own reply. While
+        // speaking, only the stop-only listener runs; normal command
+        // listening resumes from speak() onDone or interruptSpeech().
+        // No polling restart here.
+        if (speaking || tts?.isSpeaking == true) return
         // Reels/media: WAKE listening pauses during playback so reel
         // speech can never trigger the agent. But once a session is
         // active (hey + voice already matched), keep command listening
